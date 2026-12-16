@@ -8,6 +8,7 @@ type ControlReference struct {
 
 const (
 	cloudTrailControls = "https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html"
+	kmsControls        = "https://docs.aws.amazon.com/securityhub/latest/userguide/kms-controls.html"
 	ec2Controls        = "https://docs.aws.amazon.com/securityhub/latest/userguide/ec2-controls.html"
 )
 
@@ -23,6 +24,12 @@ func IaCControl(rule string) *ControlReference {
 	switch rule {
 	case "terraform-cloudtrail-log-validation-disabled", "cloudformation-cloudtrail-log-validation-disabled":
 		return &ControlReference{"AWS Security Hub CSPM", "CloudTrail.4", cloudTrailControls}
+	case "terraform-cloudtrail-kms-key-unset", "cloudformation-cloudtrail-kms-key-unset":
+		return &ControlReference{"AWS Security Hub CSPM", "CloudTrail.2", cloudTrailControls}
+	case "terraform-cloudtrail-cloudwatch-group-unset", "cloudformation-cloudtrail-cloudwatch-group-unset":
+		return &ControlReference{"AWS Security Hub CSPM", "CloudTrail.5", cloudTrailControls}
+	case "terraform-kms-rotation-disabled", "cloudformation-kms-rotation-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "KMS.4", kmsControls}
 	case "terraform-ebs-default-encryption-disabled":
 		return &ControlReference{"AWS Security Hub CSPM", "EC2.7", ec2Controls}
 	case "terraform-ec2-imdsv1-allowed", "cloudformation-ec2-imdsv1-allowed":
@@ -109,6 +116,12 @@ func IaCBenchmarks(rule string) []ControlReference {
 	switch rule {
 	case "terraform-cloudtrail-log-validation-disabled", "cloudformation-cloudtrail-log-validation-disabled":
 		return []ControlReference{{cis, "3.2", cloudTrailControls}}
+	case "terraform-cloudtrail-kms-key-unset", "cloudformation-cloudtrail-kms-key-unset":
+		return []ControlReference{{cis, "3.5", cloudTrailControls}}
+	case "terraform-cloudtrail-cloudwatch-group-unset", "cloudformation-cloudtrail-cloudwatch-group-unset":
+		return []ControlReference{{cis, "3.4", cloudTrailControls}}
+	case "terraform-kms-rotation-disabled", "cloudformation-kms-rotation-disabled":
+		return []ControlReference{{cis, "3.6", kmsControls}}
 	case "terraform-ebs-default-encryption-disabled":
 		return []ControlReference{{cis, "5.1.1", ec2Controls}}
 	case "terraform-ec2-imdsv1-allowed", "cloudformation-ec2-imdsv1-allowed":

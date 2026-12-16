@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -17,8 +18,9 @@ import (
 )
 
 const (
-	maxLayerBytes = 8 << 30
-	maxEntries    = 200_000
+	maxLayerBytes           = 8 << 30
+	maxExpandedImageArchive = 8 << 30
+	maxEntries              = 200_000
 )
 
 type archiveEntry struct {
@@ -101,6 +103,74 @@ func ImagePlatform(ctx context.Context, filename, ref, platform string) (Result,
 	if !info.Mode().IsRegular() {
 		return Result{}, errors.New("image archive must be a regular file or OCI layout directory")
 	}
+	var magic [4]byte
+	n, err := file.ReadAt(magic[:], 0)
+	if err != nil && err != io.EOF {
+		return Result{}, err
+	}
+	if codec := artifactCompression(magic[:n]); codec != "" {
+		staged, size, err := stageImageArchive(ctx, file, codec)
+		if err != nil {
+			return Result{}, err
+		}
+		defer os.Remove(staged.Name())
+		defer staged.Close()
+		return scanImageTar(ctx, staged, size, ref, platform)
+	}
+	return scanImageTar(ctx, file, info.Size(), ref, platform)
+}
+
+func artifactCompression(magic []byte) string {
+	if len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
+		return "gzip"
+	}
+	if len(magic) >= 4 && string(magic[:4]) == "\x28\xb5\x2f\xfd" {
+		return "zstd"
+	}
+	return ""
+}
+
+func openArtifactCompression(reader io.Reader, codec string) (io.ReadCloser, error) {
+	switch codec {
+	case "gzip":
+		return gzip.NewReader(reader)
+	case "zstd":
+		decoder, err := zstd.NewReader(reader, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
+		if err != nil {
+			return nil, err
+		}
+		return decoder.IOReadCloser(), nil
+	default:
+		return io.NopCloser(reader), nil
+	}
+}
+
+func stageImageArchive(ctx context.Context, source io.Reader, codec string) (*os.File, int64, error) {
+	stream, err := openArtifactCompression(contextReader{ctx, source}, codec)
+	if err != nil {
+		return nil, 0, fmt.Errorf("open compressed image archive: %w", err)
+	}
+	defer stream.Close()
+	stage, err := os.CreateTemp("", "sentra-image-*.tar")
+	if err != nil {
+		return nil, 0, err
+	}
+	size, err := io.Copy(stage, io.LimitReader(contextReader{ctx, stream}, maxExpandedImageArchive+1))
+	if err == nil && size > maxExpandedImageArchive {
+		err = errors.New("image archive exceeds the 8 GiB decompression limit")
+	}
+	if err == nil {
+		_, err = stage.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		stage.Close()
+		os.Remove(stage.Name())
+		return nil, 0, fmt.Errorf("stage compressed image archive: %w", err)
+	}
+	return stage, size, nil
+}
+
+func scanImageTar(ctx context.Context, file *os.File, size int64, ref, platform string) (Result, error) {
 	members := make(map[string]archiveEntry)
 	archive := tar.NewReader(file)
 	for count := 0; ; count++ {
@@ -131,7 +201,7 @@ func ImagePlatform(ctx context.Context, filename, ref, platform string) (Result,
 		if err != nil {
 			return Result{}, err
 		}
-		if header.Size > info.Size()-offset {
+		if header.Size > size-offset {
 			return Result{}, errors.New("truncated Docker archive member")
 		}
 		members[name] = archiveEntry{offset, header.Size}
@@ -218,23 +288,12 @@ func archivePath(name string) (string, error) {
 
 func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFile, budget *nestedArchiveBudget) error {
 	buffer := bufio.NewReader(content)
-	var stream io.Reader = buffer
 	magic, _ := buffer.Peek(4)
-	if len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b {
-		gz, err := gzip.NewReader(buffer)
-		if err != nil {
-			return err
-		}
-		defer gz.Close()
-		stream = gz
-	} else if len(magic) == 4 && string(magic) == "\x28\xb5\x2f\xfd" {
-		compressed, err := zstd.NewReader(buffer, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
-		if err != nil {
-			return err
-		}
-		defer compressed.Close()
-		stream = compressed
+	stream, err := openArtifactCompression(buffer, artifactCompression(magic))
+	if err != nil {
+		return err
 	}
+	defer stream.Close()
 	bounded := &io.LimitedReader{R: contextReader{ctx, stream}, N: maxLayerBytes + 1}
 	archive := tar.NewReader(bounded)
 	changed := make(map[string]imageFile)

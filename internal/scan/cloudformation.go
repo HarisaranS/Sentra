@@ -9,6 +9,9 @@ import (
 )
 
 var cloudFormationRules = map[string][]literalBooleanRule{
+	"AWS::KMS::Key": {
+		{"EnableKeyRotation", "kms-rotation-disabled", "An eligible symmetric KMS key explicitly disables automatic rotation.", false},
+	},
 	"AWS::CloudTrail::Trail": {
 		{"EnableLogFileValidation", "cloudtrail-log-validation-disabled", "CloudTrail log file integrity validation is explicitly disabled.", false},
 	},
@@ -126,8 +129,18 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			_ = json.Unmarshal(resource.Properties["PublicAccessBlockConfiguration"], &properties)
 			pointer += "PublicAccessBlockConfiguration/"
 		}
+		if resource.Type == "AWS::CloudTrail::Trail" {
+			if err := appendCloudTrailCheck(result, "cloudformation", filename, pointer, document, properties, "KMSKeyId", "CloudWatchLogsLogGroupArn"); err != nil {
+				return err
+			}
+		}
 		for _, rule := range cloudFormationRules[resource.Type] {
 			if rule.id == "rds-cluster-storage-unencrypted" && (properties["SnapshotIdentifier"] != nil || properties["SourceDBClusterIdentifier"] != nil || properties["ReplicationSourceIdentifier"] != nil) {
+				continue
+			}
+			if rule.id == "kms-rotation-disabled" &&
+				(!defaultOrString(properties["KeySpec"], "SYMMETRIC_DEFAULT") ||
+					!defaultOrString(properties["Origin"], "AWS_KMS")) {
 				continue
 			}
 			var value *bool

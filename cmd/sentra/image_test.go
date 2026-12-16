@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
+
 	"sentra/internal/scan"
 )
 
@@ -177,5 +179,47 @@ func TestDockerConfigSecretScanning(t *testing.T) {
 		result.Findings[0].Path != "image-config.json#/config/Env/0" ||
 		result.Findings[1].Path != "image-config.json#/history/0/created_by" {
 		t.Fatalf("unexpected image metadata report: %+v", result.Findings)
+	}
+}
+
+func TestCompressedDockerImageArchive(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
+	raw := testTar(t,
+		tarMember{"manifest.json", []byte(`[{"RepoTags":["fixture:current"],"Layers":["layer.tar"]}]`)},
+		tarMember{"layer.tar", testTar(t, tarMember{"app/package-lock.json", []byte(`{"lockfileVersion":3,"packages":{"node_modules/fixture":{"version":"2.0.0"}}}`)})},
+	)
+	var gzipBytes bytes.Buffer
+	gz := gzip.NewWriter(&gzipBytes)
+	if _, err := gz.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zstdWriter, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zstdWriter.Close()
+	for _, fixture := range []tarMember{
+		{"fixture.tar.gz", gzipBytes.Bytes()},
+		{"fixture.tar.zst", zstdWriter.EncodeAll(raw, nil)},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			file := testFile(t, root, fixture.name, fixture.data)
+			report, err := scan.Image(context.Background(), file, "fixture:current")
+			if err != nil || len(report.Packages) != 1 || report.Packages[0].Name != "fixture" {
+				t.Fatalf("unexpected compressed image scan: %+v, %v", report, err)
+			}
+		})
+	}
+	corrupt := bytes.Clone(gzipBytes.Bytes())
+	corrupt[len(corrupt)-5] ^= 0x80
+	if _, err := scan.Image(context.Background(), testFile(t, root, "corrupt.tar.gz", corrupt), ""); err == nil {
+		t.Fatal("accepted a compressed image archive with an invalid gzip checksum")
+	}
+	if files, err := filepath.Glob(filepath.Join(root, "sentra-image-*.tar")); err != nil || len(files) != 0 {
+		t.Fatalf("image scan left staged archives: %v, %v", files, err)
 	}
 }

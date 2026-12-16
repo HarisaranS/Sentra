@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestSPDXJSONPackageInventory(t *testing.T) {
@@ -109,6 +111,19 @@ func TestCompressedSBOMInventory(t *testing.T) {
 	got, err := SBOM(filename)
 	if err != nil || len(got.Packages) != 1 || got.Packages[0].Name != "example" {
 		t.Fatalf("compressed inventory: %+v, %v", got, err)
+	}
+	writer, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	zstdFilename := filepath.Join(filepath.Dir(filename), "fixture.cdx.json.zst")
+	if err := os.WriteFile(zstdFilename, writer.EncodeAll([]byte(content), nil), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = SBOM(zstdFilename)
+	if err != nil || len(got.Packages) != 1 || got.Packages[0].Name != "example" {
+		t.Fatalf("Zstandard inventory: %+v, %v", got, err)
 	}
 	compressed.Bytes()[compressed.Len()-5] ^= 0x80
 	if err := os.WriteFile(filename, compressed.Bytes(), 0600); err != nil {

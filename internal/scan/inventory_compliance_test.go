@@ -304,3 +304,56 @@ Resources:
 		})
 	}
 }
+
+func TestCloudTrailAndKMSBenchmarkMappings(t *testing.T) {
+	for _, test := range []struct {
+		filename, source string
+	}{
+		{"keys.tf", `
+resource "aws_cloudtrail" "audit" {
+  kms_key_id = ""
+  cloud_watch_logs_group_arn = null
+}
+resource "aws_cloudtrail" "dependent" {
+  kms_key_id = aws_kms_key.audit.arn
+  cloud_watch_logs_group_arn = var.log_group
+}
+resource "aws_kms_key" "audit" {
+  enable_key_rotation = false
+}
+resource "aws_kms_key" "custom" {
+  enable_key_rotation = false
+  custom_key_store_id = var.external_store
+}
+resource "aws_kms_key" "asymmetric" {
+  enable_key_rotation = false
+  customer_master_key_spec = "RSA_2048"
+}
+`},
+		{"stack.json", `{"Resources":{
+"Audit":{"Type":"AWS::CloudTrail::Trail","Properties":{"KMSKeyId":null,"CloudWatchLogsLogGroupArn":""}},
+"Other":{"Type":"AWS::CloudTrail::Trail","Properties":{"KMSKeyId":{"Ref":"Key"},"CloudWatchLogsLogGroupArn":{"Fn::GetAtt":["Logs","Arn"]}}},
+"Key":{"Type":"AWS::KMS::Key","Properties":{"EnableKeyRotation":false,"KeySpec":"SYMMETRIC_DEFAULT"}},
+"ExternalKey":{"Type":"AWS::KMS::Key","Properties":{"EnableKeyRotation":false,"Origin":"EXTERNAL"}},
+"Deferred":{"Type":"AWS::KMS::Key","Properties":{"EnableKeyRotation":false,"KeySpec":{"Ref":"Algorithm"}}}
+}}`},
+	} {
+		t.Run(test.filename, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(test.filename, []byte(test.source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			want := map[string]string{"CloudTrail.2": "3.5", "CloudTrail.5": "3.4", "KMS.4": "3.6"}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || len(finding.Benchmarks) != 1 || finding.Benchmarks[0].Control != want[finding.Control.Control] {
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+				delete(want, finding.Control.Control)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing benchmark controls: %v", want)
+			}
+		})
+	}
+}

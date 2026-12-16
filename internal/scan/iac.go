@@ -93,6 +93,9 @@ type literalBooleanRule struct {
 }
 
 var literalBooleanRules = map[string][]literalBooleanRule{
+	"aws_kms_key": {
+		{"enable_key_rotation", "kms-rotation-disabled", "An eligible symmetric KMS key explicitly disables automatic rotation.", false},
+	},
 	"aws_cloudtrail": {
 		{"enable_log_file_validation", "cloudtrail-log-validation-disabled", "CloudTrail log file integrity validation is explicitly disabled.", false},
 	},
@@ -207,9 +210,20 @@ func terraformPointerToken(value string) string {
 
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
+var terraformContextFields = map[string][]string{
+	"aws_rds_cluster": rdsClusterRestoreFields,
+	"aws_cloudtrail":  {"kms_key_id", "cloud_watch_logs_group_arn"},
+	"aws_kms_key":     {"customer_master_key_spec", "custom_key_store_id"},
+}
+
 func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
 	for _, rule := range literalBooleanRules[kind] {
 		if rule.id == "rds-cluster-storage-unencrypted" && terraformClusterInheritsEncryption(properties) {
+			continue
+		}
+		if rule.id == "kms-rotation-disabled" &&
+			(!defaultOrString(properties["customer_master_key_spec"], "SYMMETRIC_DEFAULT") ||
+				!defaultOrString(properties["custom_key_store_id"], "")) {
 			continue
 		}
 		var value *bool
@@ -222,6 +236,9 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 		result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
 			Rule: "terraform-" + rule.id, Path: filename, Pointer: pointer + "/" + rule.property, Severity: "high", Message: rule.message,
 		})
+	}
+	if kind == "aws_cloudtrail" {
+		return appendCloudTrailCheck(result, "terraform", filename, pointer+"/", 0, properties, "kms_key_id", "cloud_watch_logs_group_arn")
 	}
 	return nil
 }
@@ -253,5 +270,38 @@ func appendIMDSFinding(result *Result, source, filename, pointer string, documen
 		Rule: source + "-ec2-imdsv1-allowed", Path: filename, Pointer: pointer, Document: document, Severity: "high",
 		Message: "The EC2 instance allows metadata requests without an IMDSv2 token when its metadata endpoint is enabled.",
 	})
+	return nil
+}
+
+// An omitted or null property uses the provider default. Unresolved expressions
+// and nonmatching explicit options cannot establish eligibility.
+func defaultOrString(raw json.RawMessage, expected string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	var value *string
+	return json.Unmarshal(raw, &value) == nil && (value == nil || *value == expected)
+}
+
+func appendCloudTrailCheck(result *Result, source, filename, pointer string, document int, properties map[string]json.RawMessage, encryptionKey, deliveryGroup string) error {
+	for _, check := range []struct {
+		field, id, message string
+	}{
+		{encryptionKey, "cloudtrail-kms-key-unset", "The CloudTrail KMS key is explicitly empty or null."},
+		{deliveryGroup, "cloudtrail-cloudwatch-group-unset", "The CloudTrail CloudWatch Logs group is explicitly empty or null."},
+	} {
+		raw, present := properties[check.field]
+		var value *string
+		if !present || json.Unmarshal(raw, &value) != nil || value != nil && strings.TrimSpace(*value) != "" {
+			continue
+		}
+		if recordCount(*result) >= maxResultRecords {
+			return errors.New("IaC findings exceed the record limit")
+		}
+		result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+			Rule: source + "-" + check.id, Path: filename, Pointer: pointer + check.field, Document: document,
+			Severity: "medium", Message: check.message,
+		})
+	}
 	return nil
 }

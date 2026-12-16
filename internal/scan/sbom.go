@@ -2,7 +2,6 @@ package scan
 
 import (
 	"bytes"
-	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,15 +19,15 @@ func SBOM(filename string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-		compressed, err := gzip.NewReader(bytes.NewReader(raw))
+	if codec := artifactCompression(raw); codec != "" {
+		compressed, err := openArtifactCompression(bytes.NewReader(raw), codec)
 		if err != nil {
-			return Result{}, errors.New("invalid gzip SBOM")
+			return Result{}, errors.New("invalid compressed SBOM")
 		}
 		defer compressed.Close()
 		raw, err = io.ReadAll(io.LimitReader(compressed, maxSBOMBytes+1))
 		if err != nil || len(raw) > maxSBOMBytes {
-			return Result{}, errors.New("could not read gzip SBOM within decompression limit")
+			return Result{}, errors.New("could not read compressed SBOM within decompression limit")
 		}
 	}
 	body := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))

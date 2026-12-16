@@ -39,10 +39,9 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		for _, rule := range rules {
 			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: rule.property})
 		}
-		if kind == "aws_rds_cluster" {
-			for _, name := range rdsClusterRestoreFields {
-				schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: name})
-			}
+		contextFields := terraformContextFields[kind]
+		for _, property := range contextFields {
+			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: property})
 		}
 		if kind == "aws_instance" {
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
@@ -55,7 +54,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		for name, attribute := range content.Attributes {
 			span := attribute.Expr.Range()
 			value := bytes.TrimSpace(raw[span.Start.Byte:span.End.Byte])
-			if bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false")) || slices.Contains(rdsClusterRestoreFields, name) {
+			if bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false")) || slices.Contains(contextFields, name) {
 				properties[name] = value
 			}
 		}
