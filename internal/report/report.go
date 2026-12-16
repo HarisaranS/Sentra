@@ -120,8 +120,15 @@ func Write(w io.Writer, format string, result scan.Result) error {
 					"artifactLocation": map[string]string{"uri": uri},
 				}}},
 			}
+			properties := make(map[string]any)
 			if finding.Control != nil {
-				item["properties"] = map[string]any{"complianceControl": finding.Control}
+				properties["complianceControl"] = finding.Control
+			}
+			if len(finding.Benchmarks) > 0 {
+				properties["complianceBenchmarks"] = finding.Benchmarks
+			}
+			if len(properties) > 0 {
+				item["properties"] = properties
 			}
 			markSuppression(item, finding.Waiver)
 			results = append(results, item)
@@ -187,6 +194,9 @@ func Write(w io.Writer, format string, result scan.Result) error {
 			label := finding.Rule + waiverLabel(finding.Waiver)
 			if finding.Control != nil {
 				label += " (" + finding.Control.Framework + " " + finding.Control.Control + ")"
+			}
+			for _, benchmark := range finding.Benchmarks {
+				label += " (" + benchmark.Framework + " " + benchmark.Control + ")"
 			}
 			if _, err := fmt.Fprintf(w, "%s\t%q %s\t%s\n", finding.Severity, finding.Path, configurationLocation(finding), label); err != nil {
 				return err

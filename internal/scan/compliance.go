@@ -6,6 +6,11 @@ type ControlReference struct {
 	URL       string `json:"url"`
 }
 
+const (
+	cloudTrailControls = "https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html"
+	ec2Controls        = "https://docs.aws.amazon.com/securityhub/latest/userguide/ec2-controls.html"
+)
+
 // IaCControl identifies the published control associated with a supported rule.
 func IaCControl(rule string) *ControlReference {
 	const pss = "https://kubernetes.io/docs/concepts/security/pod-security-standards/"
@@ -16,6 +21,12 @@ func IaCControl(rule string) *ControlReference {
 	const rdsSecurityHub = "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
 	const neptune = "https://docs.aws.amazon.com/securityhub/latest/userguide/neptune-controls.html"
 	switch rule {
+	case "terraform-cloudtrail-log-validation-disabled", "cloudformation-cloudtrail-log-validation-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "CloudTrail.4", cloudTrailControls}
+	case "terraform-ebs-default-encryption-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "EC2.7", ec2Controls}
+	case "terraform-ec2-imdsv1-allowed", "cloudformation-ec2-imdsv1-allowed":
+		return &ControlReference{"AWS Security Hub CSPM", "EC2.8", ec2Controls}
 	case "terraform-rds-proxy-tls-not-required", "cloudformation-rds-proxy-tls-not-required":
 		return &ControlReference{"AWS Security Hub CSPM", "RDS.43", rdsSecurityHub}
 	case "terraform-neptune-deletion-protection-disabled", "cloudformation-neptune-deletion-protection-disabled":
@@ -92,9 +103,25 @@ func IaCControl(rule string) *ControlReference {
 	return nil
 }
 
+// IaCBenchmarks adds benchmark references without changing the primary rule control.
+func IaCBenchmarks(rule string) []ControlReference {
+	const cis = "CIS AWS Foundations Benchmark v5.0.0"
+	switch rule {
+	case "terraform-cloudtrail-log-validation-disabled", "cloudformation-cloudtrail-log-validation-disabled":
+		return []ControlReference{{cis, "3.2", cloudTrailControls}}
+	case "terraform-ebs-default-encryption-disabled":
+		return []ControlReference{{cis, "5.1.1", ec2Controls}}
+	case "terraform-ec2-imdsv1-allowed", "cloudformation-ec2-imdsv1-allowed":
+		return []ControlReference{{cis, "5.7", ec2Controls}}
+	default:
+		return nil
+	}
+}
+
 func MapIaCControls(result *Result) {
 	for index := range result.Misconfigurations {
 		finding := &result.Misconfigurations[index]
 		finding.Control = IaCControl(finding.Rule)
+		finding.Benchmarks = IaCBenchmarks(finding.Rule)
 	}
 }

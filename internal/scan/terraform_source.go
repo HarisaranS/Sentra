@@ -32,7 +32,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 	for _, block := range resources.Blocks {
 		kind, name := block.Labels[0], block.Labels[1]
 		rules := literalBooleanRules[kind]
-		if len(rules) == 0 {
+		if len(rules) == 0 && kind != "aws_instance" {
 			continue
 		}
 		schema := &hcl.BodySchema{}
@@ -43,6 +43,9 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			for _, name := range rdsClusterRestoreFields {
 				schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: name})
 			}
+		}
+		if kind == "aws_instance" {
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
 		}
 		content, _, diagnostics := block.Body.PartialContent(schema)
 		if diagnostics.HasErrors() {
@@ -57,6 +60,27 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		pointer := "/resource/" + terraformPointerToken(kind) + "/" + terraformPointerToken(name)
+		if len(content.Blocks) == 1 {
+			fields, _, diagnostics := content.Blocks[0].Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{
+				{Name: "http_tokens"}, {Name: "http_endpoint"},
+			}})
+			if diagnostics.HasErrors() {
+				return fmt.Errorf("%q: invalid Terraform metadata options at line %d", filename, diagnosticLine(diagnostics))
+			}
+			var tokens, endpoint json.RawMessage
+			for name, attr := range fields.Attributes {
+				span := attr.Expr.Range()
+				value := bytes.TrimSpace(raw[span.Start.Byte:span.End.Byte])
+				if name == "http_tokens" {
+					tokens = value
+				} else {
+					endpoint = value
+				}
+			}
+			if err := appendIMDSFinding(result, "terraform", filename, pointer+"/metadata_options/0/http_tokens", 0, tokens, endpoint); err != nil {
+				return err
+			}
+		}
 		if err := checkTerraformProperties(filename, kind, pointer, properties, result); err != nil {
 			return err
 		}

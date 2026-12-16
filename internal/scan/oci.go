@@ -135,19 +135,15 @@ func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Resu
 	if json.Unmarshal(manifestData, &manifest) != nil || manifest.SchemaVersion != 2 || manifest.Layers == nil || manifest.Config.MediaType != ociConfig {
 		return Result{}, errors.New("invalid OCI image manifest")
 	}
-	if platform == "" {
-		if err := verifyOCIBlob(ctx, open, manifest.Config, maxSourceBytes); err != nil {
-			return Result{}, err
-		}
-	} else {
-		raw, err := readVerifiedOCIJSON(ctx, open, manifest.Config)
-		if err != nil {
-			return Result{}, err
-		}
-		var config ociPlatform
-		if json.Unmarshal(raw, &config) != nil {
-			return Result{}, errors.New("invalid OCI image config")
-		}
+	raw, err := readVerifiedOCIJSON(ctx, open, manifest.Config)
+	if err != nil {
+		return Result{}, err
+	}
+	var config imageConfig
+	if json.Unmarshal(raw, &config) != nil {
+		return Result{}, errors.New("invalid OCI image config")
+	}
+	if platform != "" {
 		base := config.OS + "/" + config.Architecture
 		if platform != base && platform != base+"/"+config.Variant &&
 			!(config.Variant == "" && strings.HasPrefix(platform, base+"/")) {
@@ -158,7 +154,12 @@ func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Resu
 	files := make(map[string]imageFile)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	for _, layer := range manifest.Layers {
-		if layer.MediaType != ociLayer && layer.MediaType != ociLayer+"+gzip" && layer.MediaType != ociLayer+"+zstd" {
+		switch layer.MediaType {
+		case ociLayer, ociLayer + "+gzip", ociLayer + "+zstd",
+			"application/vnd.oci.image.layer.nondistributable.v1.tar",
+			"application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
+			"application/vnd.oci.image.layer.nondistributable.v1.tar+zstd":
+		default:
 			return Result{}, fmt.Errorf("unsupported OCI layer media type %q", layer.MediaType)
 		}
 		blob, digest, err := openOCIBlob(open, layer, maxLayerBytes)
@@ -180,8 +181,14 @@ func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Resu
 		}
 	}
 	result, err := imageResult(ctx, files)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := config.scanSecrets(ctx, &result); err != nil {
+		return Result{}, err
+	}
 	result.ImageManifest = selected.Digest
-	return result, err
+	return result, nil
 }
 
 // OCI indexes are ordered. Require an explicit selector if multiple distinct

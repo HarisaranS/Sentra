@@ -228,3 +228,79 @@ func TestRDSProxyAndNeptuneControls(t *testing.T) {
 		})
 	}
 }
+
+func TestCISAWSFoundationMappings(t *testing.T) {
+	for _, test := range []struct {
+		filename string
+		source   string
+		expected map[string]string
+	}{
+		{"main.tf", `
+resource "aws_instance" "enabled" {
+  metadata_options {
+    http_endpoint = "enabled"
+    http_tokens   = "optional"
+  }
+}
+resource "aws_instance" "disabled" {
+  metadata_options {
+    http_endpoint = "disabled"
+    http_tokens   = "optional"
+  }
+}
+resource "aws_instance" "unknown" {
+  metadata_options {
+    http_endpoint = var.metadata
+    http_tokens   = "optional"
+  }
+}
+resource "aws_cloudtrail" "example" {
+  enable_log_file_validation = false
+}
+resource "aws_ebs_encryption_by_default" "example" {
+  enabled = false
+}
+`, map[string]string{"EC2.8": "5.7", "CloudTrail.4": "3.2", "EC2.7": "5.1.1"}},
+		{"plan.json", `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"type":"aws_instance","mode":"managed","values":{"metadata_options":[{"http_endpoint":"enabled","http_tokens":"optional"}]}},
+			{"type":"aws_instance","mode":"managed","values":{"metadata_options":[{"http_tokens":"required"}]}}
+		]}}}`, map[string]string{"EC2.8": "5.7"}},
+		{"stack.yml", `
+Resources:
+  Host:
+    Type: AWS::EC2::Instance
+    Properties:
+      MetadataOptions:
+        HttpTokens: optional
+  Deployment:
+    Type: AWS::EC2::Instance
+    Properties:
+      MetadataOptions:
+        HttpTokens:
+          Ref: TokenSetting
+  Trail:
+    Type: AWS::CloudTrail::Trail
+    Properties:
+      EnableLogFileValidation: false
+`, map[string]string{"EC2.8": "5.7", "CloudTrail.4": "3.2"}},
+	} {
+		t.Run(test.filename, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(test.filename, []byte(test.source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != len(test.expected) {
+				t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
+			}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || len(finding.Benchmarks) != 1 ||
+					finding.Benchmarks[0].Framework != "CIS AWS Foundations Benchmark v5.0.0" ||
+					finding.Benchmarks[0].Control != test.expected[finding.Control.Control] {
+					t.Fatalf("unexpected primary control or crosswalk: %+v", finding)
+				}
+				delete(test.expected, finding.Control.Control)
+			}
+		})
+	}
+}

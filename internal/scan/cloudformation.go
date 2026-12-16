@@ -9,6 +9,9 @@ import (
 )
 
 var cloudFormationRules = map[string][]literalBooleanRule{
+	"AWS::CloudTrail::Trail": {
+		{"EnableLogFileValidation", "cloudtrail-log-validation-disabled", "CloudTrail log file integrity validation is explicitly disabled.", false},
+	},
 	"AWS::RDS::DBCluster": {
 		{"PubliclyAccessible", "rds-cluster-public-access", "The RDS cluster is explicitly configured for public access.", true},
 		{"StorageEncrypted", "rds-cluster-storage-unencrypted", "RDS cluster storage encryption is explicitly disabled.", false},
@@ -79,6 +82,15 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		properties := resource.Properties
 		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
 		if resource.Type == "AWS::EC2::Instance" {
+			var metadata struct {
+				Tokens   json.RawMessage `json:"HttpTokens"`
+				Endpoint json.RawMessage `json:"HttpEndpoint"`
+			}
+			if json.Unmarshal(properties["MetadataOptions"], &metadata) == nil {
+				if err := appendIMDSFinding(result, "cloudformation", filename, pointer+"MetadataOptions/HttpTokens", document, metadata.Tokens, metadata.Endpoint); err != nil {
+					return err
+				}
+			}
 			var interfaces []struct {
 				PublicIP json.RawMessage `json:"AssociatePublicIpAddress"`
 			}

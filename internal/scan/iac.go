@@ -93,6 +93,12 @@ type literalBooleanRule struct {
 }
 
 var literalBooleanRules = map[string][]literalBooleanRule{
+	"aws_cloudtrail": {
+		{"enable_log_file_validation", "cloudtrail-log-validation-disabled", "CloudTrail log file integrity validation is explicitly disabled.", false},
+	},
+	"aws_ebs_encryption_by_default": {
+		{"enabled", "ebs-default-encryption-disabled", "Regional EBS encryption by default is explicitly disabled.", false},
+	},
 	"aws_db_instance": {
 		{"publicly_accessible", "public-rds", "The RDS instance is configured to be publicly accessible.", true},
 		{"storage_encrypted", "rds-storage-unencrypted", "RDS storage encryption is explicitly disabled.", false},
@@ -169,8 +175,20 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 			if resource.Mode != "managed" {
 				continue
 			}
-			if err := checkTerraformProperties(filename, resource.Type, fmt.Sprintf("%s/resources/%d/values", current.pointer, index), resource.Values, result); err != nil {
+			pointer := fmt.Sprintf("%s/resources/%d/values", current.pointer, index)
+			if err := checkTerraformProperties(filename, resource.Type, pointer, resource.Values, result); err != nil {
 				return err
+			}
+			if resource.Type == "aws_instance" {
+				var settings []struct {
+					Tokens   json.RawMessage `json:"http_tokens"`
+					Endpoint json.RawMessage `json:"http_endpoint"`
+				}
+				if json.Unmarshal(resource.Values["metadata_options"], &settings) == nil && len(settings) == 1 {
+					if err := appendIMDSFinding(result, "terraform", filename, pointer+"/metadata_options/0/http_tokens", 0, settings[0].Tokens, settings[0].Endpoint); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if recordCount(*result) > maxResultRecords {
@@ -215,4 +233,25 @@ func terraformClusterInheritsEncryption(properties map[string]json.RawMessage) b
 		}
 	}
 	return false
+}
+
+func appendIMDSFinding(result *Result, source, filename, pointer string, document int, tokens, endpoint json.RawMessage) error {
+	var tokenMode string
+	if json.Unmarshal(tokens, &tokenMode) != nil || tokenMode != "optional" {
+		return nil
+	}
+	if len(endpoint) > 0 {
+		var endpointMode *string
+		if json.Unmarshal(endpoint, &endpointMode) != nil || endpointMode != nil && *endpointMode != "enabled" {
+			return nil
+		}
+	}
+	if recordCount(*result) >= maxResultRecords {
+		return errors.New("IaC findings exceed the record limit")
+	}
+	result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+		Rule: source + "-ec2-imdsv1-allowed", Path: filename, Pointer: pointer, Document: document, Severity: "high",
+		Message: "The EC2 instance allows metadata requests without an IMDSv2 token when its metadata endpoint is enabled.",
+	})
+	return nil
 }

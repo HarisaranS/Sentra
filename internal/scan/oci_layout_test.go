@@ -64,8 +64,8 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	}
 	defer compressor.Close()
 	compressed := compressor.EncodeAll(buffer.Bytes(), nil)
-	layer := blob(ociLayer+"+zstd", compressed)
-	config := blob(ociConfig, []byte(`{"architecture":"amd64","os":"linux"}`))
+	layer := blob("application/vnd.oci.image.layer.nondistributable.v1.tar+zstd", compressed)
+	config := blob(ociConfig, []byte(`{"architecture":"amd64","os":"linux","config":{"Env":["FIXTURE=-----BEGIN PRIVATE KEY-----"]}}`))
 	manifest := blob(ociManifest, encode(map[string]any{"schemaVersion": 2, "config": config, "layers": []descriptor{layer}}))
 	manifest.Annotations = map[string]string{"org.opencontainers.image.ref.name": "example"}
 	put("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`))
@@ -74,6 +74,21 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	if err != nil || result.ImageManifest != manifest.Digest || len(result.Packages) != 1 || result.Packages[0].Ecosystem != "deb:debian:12" {
 		t.Fatalf("unexpected OCI scan: %+v, %v", result, err)
 	}
+	if len(result.Findings) != 1 || result.Findings[0].Path != "image-config.json#/config/Env/0" {
+		t.Fatalf("missing OCI config finding: %+v", result.Findings)
+	}
+	configPath := filepath.Join("blobs", "sha256", strings.TrimPrefix(config.Digest, "sha256:"))
+	data, err := os.ReadFile(filepath.Join(dir, configPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] ^= 1
+	put(configPath, data)
+	if _, err := Image(ctx, dir, "example"); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected a digest failure for corrupted OCI config: %v", err)
+	}
+	data[0] ^= 1
+	put(configPath, data)
 	manifest.Platform = &ociPlatform{OS: "linux", Architecture: "amd64"}
 	otherConfig := blob(ociConfig, []byte(`{"architecture":"arm64","os":"linux","variant":"v8"}`))
 	other := blob(ociManifest, encode(map[string]any{"schemaVersion": 2, "config": otherConfig, "layers": []descriptor{layer}}))

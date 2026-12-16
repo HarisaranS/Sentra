@@ -8,14 +8,15 @@ import (
 )
 
 type Misconfiguration struct {
-	Control  *ControlReference `json:"control,omitempty"`
-	Rule     string            `json:"rule"`
-	Path     string            `json:"path"`
-	Document int               `json:"document,omitempty"`
-	Pointer  string            `json:"pointer"`
-	Severity string            `json:"severity"`
-	Message  string            `json:"message"`
-	Waiver   *Waiver           `json:"waiver,omitempty"`
+	Control    *ControlReference  `json:"control,omitempty"`
+	Benchmarks []ControlReference `json:"benchmarks,omitempty"`
+	Rule       string             `json:"rule"`
+	Path       string             `json:"path"`
+	Document   int                `json:"document,omitempty"`
+	Pointer    string             `json:"pointer"`
+	Severity   string             `json:"severity"`
+	Message    string             `json:"message"`
+	Waiver     *Waiver            `json:"waiver,omitempty"`
 }
 
 type selinuxSettings struct {

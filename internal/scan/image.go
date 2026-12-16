@@ -26,8 +26,42 @@ type archiveEntry struct {
 }
 
 type savedImage struct {
+	Config   string
 	RepoTags []string
 	Layers   []string
+}
+
+type imageConfig struct {
+	ociPlatform
+	Config struct {
+		Env []string `json:"Env"`
+	} `json:"config"`
+	History []struct {
+		CreatedBy string `json:"created_by"`
+	} `json:"history"`
+}
+
+func (config imageConfig) scanSecrets(ctx context.Context, result *Result) error {
+	for index, entry := range config.Config.Env {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := findSecrets(ctx, []byte(entry), fmt.Sprintf("image-config.json#/config/Env/%d", index), result); err != nil {
+			return err
+		}
+	}
+	for index, entry := range config.History {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := findSecrets(ctx, []byte(entry.CreatedBy), fmt.Sprintf("image-config.json#/history/%d/created_by", index), result); err != nil {
+			return err
+		}
+	}
+	if recordCount(*result) > maxResultRecords {
+		return errors.New("image scan results exceed the record limit")
+	}
+	return nil
 }
 
 type imageFile struct {
@@ -121,6 +155,16 @@ func ImagePlatform(ctx context.Context, filename, ref, platform string) (Result,
 	if err != nil {
 		return Result{}, err
 	}
+	var config imageConfig
+	if image.Config != "" {
+		name, err := archivePath(image.Config)
+		if err != nil {
+			return Result{}, errors.New("invalid Docker config member path")
+		}
+		if err := readArchiveJSON(file, members[name], &config); err != nil {
+			return Result{}, fmt.Errorf("read Docker image config: %w", err)
+		}
+	}
 	files := make(map[string]imageFile)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	for _, member := range image.Layers {
@@ -137,7 +181,14 @@ func ImagePlatform(ctx context.Context, filename, ref, platform string) (Result,
 			return Result{}, fmt.Errorf("layer %q: %w", name, err)
 		}
 	}
-	return imageResult(ctx, files)
+	result, err := imageResult(ctx, files)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := config.scanSecrets(ctx, &result); err != nil {
+		return Result{}, err
+	}
+	return result, nil
 }
 
 func selectImage(manifest []savedImage, ref string) (savedImage, error) {

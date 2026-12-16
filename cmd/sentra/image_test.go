@@ -155,3 +155,27 @@ func TestImageRejectsTraversal(t *testing.T) {
 		t.Fatalf("expected unsafe path error, got %v", err)
 	}
 }
+
+func TestDockerConfigSecretScanning(t *testing.T) {
+	root := t.TempDir()
+	image := testFile(t, root, "metadata.tar", testTar(t,
+		tarMember{"manifest.json", []byte(`[{"RepoTags":["fixture:current"],"Config":"active.json","Layers":[]},{"RepoTags":["fixture:other"],"Config":"other.json","Layers":[]}]`)},
+		tarMember{"active.json", []byte(`{"Config":{"Env":["TOKEN=CI_BLOCK_DEMO","PATH=/bin"]},"history":[{"created_by":"RUN printf CI_BLOCK_BUILD"}]}`)},
+		tarMember{"other.json", []byte(`{"Config":{"Env":["TOKEN=CI_BLOCK_OTHER"]}}`)},
+	))
+	rules := testFile(t, root, "secret-rules.json", []byte(`{"rules":[{"id":"ci-fixture","pattern":"CI_BLOCK_[A-Z]+","path_pattern":"^image-config[.]json#"}]}`))
+	var stdout, stderr bytes.Buffer
+	args := []string{"image", "--ref", "fixture:current", "--format", "json", "--secret-rules", rules, "--fail-on-secret", image}
+	if code := run(context.Background(), args, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit status %d, stderr %s", code, &stderr)
+	}
+	var result scan.Result
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stdout.String(), "CI_BLOCK_") || len(result.Findings) != 2 ||
+		result.Findings[0].Path != "image-config.json#/config/Env/0" ||
+		result.Findings[1].Path != "image-config.json#/history/0/created_by" {
+		t.Fatalf("unexpected image metadata report: %+v", result.Findings)
+	}
+}

@@ -48,15 +48,16 @@ type projectScan struct {
 }
 
 type indexedFinding struct {
-	Control  *scan.ControlReference `json:"control,omitempty"`
-	Position int                    `json:"position"`
-	Kind     string                 `json:"kind"`
-	Rule     string                 `json:"rule"`
-	Path     string                 `json:"path"`
-	Locator  string                 `json:"locator,omitempty"`
-	Severity string                 `json:"severity"`
-	Risk     *int                   `json:"risk,omitempty"`
-	Waiver   string                 `json:"waiver,omitempty"`
+	Control    *scan.ControlReference  `json:"control,omitempty"`
+	Benchmarks []scan.ControlReference `json:"benchmarks,omitempty"`
+	Position   int                     `json:"position"`
+	Kind       string                  `json:"kind"`
+	Rule       string                  `json:"rule"`
+	Path       string                  `json:"path"`
+	Locator    string                  `json:"locator,omitempty"`
+	Severity   string                  `json:"severity"`
+	Risk       *int                    `json:"risk,omitempty"`
+	Waiver     string                  `json:"waiver,omitempty"`
 }
 
 func (r *repository) configureProjects(filename string) error {
@@ -597,6 +598,7 @@ func (r repository) projectFindings(w http.ResponseWriter, req *http.Request) {
 		}
 		if item.Kind == "misconfiguration" {
 			item.Control = scan.IaCControl(item.Rule)
+			item.Benchmarks = scan.IaCBenchmarks(item.Rule)
 		}
 		items = append(items, item)
 	}
