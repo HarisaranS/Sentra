@@ -1,0 +1,13 @@
+.sentra-scan:
+  variables:
+    SENTRA_BINARY: ./sentra
+    SENTRA_TARGET: .
+    SENTRA_SCAN_MODE: fs
+    SENTRA_REPORT: sentra-report.json
+    SENTRA_BLOCK_FINDINGS: 'true'
+  script:
+    - sh "$CI_PROJECT_DIR/deploy/ci/scan.sh"
+  artifacts:
+    when: always
+    paths:
+      - "$SENTRA_REPORT"

@@ -1,0 +1,19 @@
+[Unit]
+Description=Refresh the Sentra advisory snapshot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sentra-advisory
+Group=sentra-advisory
+ExecStart=/usr/local/bin/sentra sync-db --config /etc/sentra/advisory-sync.json
+StateDirectory=sentra-advisory
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

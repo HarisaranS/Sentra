@@ -1,0 +1,230 @@
+package scan
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestRootFSOpenWrtInventory(t *testing.T) {
+	dir := t.TempDir()
+	status := filepath.Join(dir, opkgStatus)
+	if err := os.MkdirAll(filepath.Dir(status), 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := "Package: installed\nVersion: 1.2-r3\nArchitecture: aarch64_generic\nLicense: MIT\nStatus: install user installed\n\n" +
+		"Package: removed\nVersion: 3.1\nStatus: deinstall ok not-installed"
+	if err := os.WriteFile(status, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := RootFS(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := Package{Ecosystem: "opkg", Name: "installed", Version: "1.2-r3", Source: opkgStatus, Architecture: "aarch64_generic", License: "MIT"}
+	if len(result.Packages) != 1 {
+		t.Fatalf("unexpected package inventory: %+v", result.Packages)
+	}
+	p := result.Packages[0]
+	if p.Ecosystem != expected.Ecosystem || p.Name != expected.Name || p.Version != expected.Version ||
+		p.Source != expected.Source || p.Architecture != expected.Architecture || p.License != expected.License {
+		t.Fatalf("unexpected installed package: %+v", p)
+	}
+}
+
+func TestEncryptionComplianceMappings(t *testing.T) {
+	for _, test := range []struct {
+		file, source string
+	}{
+		{"stack.json", `{"Resources":{"Fs":{"Type":"AWS::EFS::FileSystem","Properties":{"Encrypted":false}},"Cache":{"Type":"AWS::ElastiCache::ReplicationGroup","Properties":{"TransitEncryptionEnabled":false}},"Other":{"Type":"AWS::EFS::FileSystem","Properties":{"Encrypted":{"Ref":"Enabled"}}}}}`},
+		{"main.tf.json", `{"resource":{"aws_efs_file_system":{"fs":{"encrypted":false},"other":{"encrypted":"${var.enabled}"}},"aws_elasticache_replication_group":{"cache":{"transit_encryption_enabled":false}}}}`},
+	} {
+		t.Run(test.file, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(test.file, []byte(test.source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			expected := map[string]bool{"CT.ELASTICFILESYSTEM.PR.1": true, "CT.ELASTICACHE.PR.5": true}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || !expected[finding.Control.Control] {
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+				delete(expected, finding.Control.Control)
+			}
+			if len(expected) > 0 {
+				t.Fatalf("missing control mappings: %v", expected)
+			}
+		})
+	}
+}
+
+func TestTerraformRDSClusterRestores(t *testing.T) {
+	source := []byte(`
+resource "aws_rds_cluster" "fresh" {
+  storage_encrypted = false
+  snapshot_identifier = null
+}
+resource "aws_rds_cluster" "restore" {
+  storage_encrypted = false
+  snapshot_identifier = var.snapshot
+  deletion_protection = false
+}
+`)
+	var result Result
+	if err := analyzeIaC("main.tf", source, &result); err != nil {
+		t.Fatal(err)
+	}
+	MapIaCControls(&result)
+	findings := result.Misconfigurations
+	if len(findings) != 2 || findings[0].Control == nil || findings[1].Control == nil ||
+		findings[0].Control.Control != "CT.RDS.PR.16" || findings[1].Control.Control != "CT.RDS.PR.3" {
+		t.Fatalf("unexpected cluster restore findings: %+v", findings)
+	}
+}
+
+func TestKubernetesExplicitHardeningControls(t *testing.T) {
+	var result Result
+	spec := []byte(`{"apiVersion":"v1","kind":"Pod","spec":{
+		"securityContext":{"runAsNonRoot":false,"runAsUser":0},
+		"containers":[{"name":"app","securityContext":{"appArmorProfile":{"type":"Unconfined"}}}],
+		"initContainers":[{"name":"setup","securityContext":{"appArmorProfile":{"type":"RuntimeDefault"}}}]
+	}}`)
+	if err := analyzeKubernetesJSON("pod.json", spec, &result); err != nil {
+		t.Fatal(err)
+	}
+	MapIaCControls(&result)
+	expected := map[string]string{
+		"/spec/securityContext/runAsNonRoot":                      "Restricted / Running as Non-root",
+		"/spec/securityContext/runAsUser":                         "Restricted / Running as Non-root user",
+		"/spec/containers/0/securityContext/appArmorProfile/type": "Baseline / AppArmor",
+	}
+	for _, finding := range result.Misconfigurations {
+		if finding.Control == nil || finding.Control.Control != expected[finding.Pointer] {
+			t.Fatalf("unexpected Kubernetes finding: %+v", finding)
+		}
+		delete(expected, finding.Pointer)
+	}
+	if len(expected) > 0 {
+		t.Fatalf("missing Kubernetes findings: %v", expected)
+	}
+}
+
+func TestRedshiftSecurityHubControls(t *testing.T) {
+	for _, fixture := range []struct{ name, content string }{
+		{"cluster.tf.json", `{"resource":{"aws_redshift_cluster":{"example":{"publicly_accessible":true,"encrypted":false,"enhanced_vpc_routing":false},"secure":{"publicly_accessible":false,"encrypted":true,"enhanced_vpc_routing":true}}}}`},
+		{"cluster.json", `{"Resources":{"Example":{"Type":"AWS::Redshift::Cluster","Properties":{"PubliclyAccessible":true,"Encrypted":false,"EnhancedVpcRouting":false}},"Deferred":{"Type":"AWS::Redshift::Cluster","Properties":{"PubliclyAccessible":{"Ref":"Public"}}}}}`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(fixture.name, []byte(fixture.content), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			want := map[string]bool{"Redshift.1": true, "Redshift.7": true, "Redshift.10": true}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || finding.Control.Framework != "AWS Security Hub CSPM" || !want[finding.Control.Control] {
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+				delete(want, finding.Control.Control)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing controls: %v", want)
+			}
+		})
+	}
+}
+
+func TestSwiftRegistryPins(t *testing.T) {
+	source := []byte(`{"version":3,"pins":[
+		{"identity":"Mona.Linked_List","kind":"registry","location":"","state":{"version":"1.2.3"}},
+		{"identity":"mona.linked_list","kind":"registry","location":"","state":{"version":"1.2.3"}},
+		{"identity":"mona.bad--name","kind":"registry","location":"","state":{"version":"2.0.0"}},
+		{"identity":"mona.Kelvin","kind":"registry","location":"","state":{"version":"2.0.0"}},
+		{"identity":"source","kind":"remoteSourceControl","location":"https://github.com/Mona/Linked_List.git","state":{"version":"1.2.3"}},
+		{"identity":"mona.unversioned","kind":"registry","location":"","state":{"revision":"abc"}}
+	]}`)
+	packages, err := swiftPackages("Package.resolved", source)
+	if err != nil || len(packages) != 2 {
+		t.Fatalf("unexpected Swift inventory: %+v, %v", packages, err)
+	}
+	if packages[0].Ecosystem != "swift-registry" || packages[0].Name != "mona.linked_list" || packages[0].Version != "1.2.3" ||
+		packages[1].Ecosystem != "swifturl" || packages[1].Name != "https://github.com/mona/linked_list" {
+		t.Fatalf("unexpected Swift identities: %+v", packages)
+	}
+}
+
+func TestDatabaseProtectionSecurityHubControls(t *testing.T) {
+	for _, fixture := range []struct{ name, content string }{
+		{"database.tf.json", `{"resource":{"aws_dynamodb_table":{"example":{"deletion_protection_enabled":false}},"aws_docdb_cluster":{"example":{"deletion_protection":false,"storage_encrypted":false}}}}`},
+		{"database.json", `{"Resources":{"KeyValue":{"Type":"AWS::DynamoDB::Table","Properties":{"DeletionProtectionEnabled":false}},"Document":{"Type":"AWS::DocDB::DBCluster","Properties":{"DeletionProtection":false,"StorageEncrypted":false}}}}`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(fixture.name, []byte(fixture.content), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			want := map[string]bool{"DynamoDB.6": true, "DocumentDB.1": true, "DocumentDB.5": true}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || finding.Control.Framework != "AWS Security Hub CSPM" || !want[finding.Control.Control] {
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+				delete(want, finding.Control.Control)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing controls: %v", want)
+			}
+		})
+	}
+}
+
+func TestFleetAcceptancePolicy(t *testing.T) {
+	policy := filepath.Join(t.TempDir(), "fleet.json")
+	if err := os.WriteFile(policy, []byte(`{"hosts":{"node-a":2,"node-b":1},"require_mmap_events":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := FleetReport{Hosts: []HostCoverage{
+		{Host: "node-a", Processes: 2, EBPFProcesses: 2, EBPFProcessesWithEvents: 2, Attested: true},
+		{Host: "node-b", Processes: 1, EBPFProcesses: 1, EBPFProcessesWithEvents: 1, Attested: true},
+	}}
+	if err := report.CheckFleetPolicy(policy); err != nil || len(report.PolicyFailures) != 0 {
+		t.Fatalf("complete signed fleet failed: %+v, %v", report.PolicyFailures, err)
+	}
+	report.Hosts[0].EBPFProcessesWithEvents = 1
+	report.Hosts[1].Host = "node-extra"
+	if err := report.CheckFleetPolicy(policy); err != nil || len(report.PolicyFailures) != 3 {
+		t.Fatalf("incomplete fleet policy: %+v, %v", report.PolicyFailures, err)
+	}
+	for i, host := range []string{"node-a", "node-b", "node-extra"} {
+		if report.PolicyFailures[i].Host != host {
+			t.Fatalf("unexpected policy order: %+v", report.PolicyFailures)
+		}
+	}
+}
+
+func TestRDSProxyAndNeptuneControls(t *testing.T) {
+	for _, fixture := range []struct{ name, content string }{
+		{"database.tf.json", `{"resource":{"aws_db_proxy":{"example":{"require_tls":false}},"aws_neptune_cluster":{"example":{"deletion_protection":false,"iam_database_authentication_enabled":false,"copy_tags_to_snapshot":false},"unknown":{"iam_database_authentication_enabled":"${var.auth}"}}}}`},
+		{"database.json", `{"Resources":{"Proxy":{"Type":"AWS::RDS::DBProxy","Properties":{"RequireTLS":false}},"Neptune":{"Type":"AWS::Neptune::DBCluster","Properties":{"DeletionProtection":false,"IamAuthEnabled":false,"CopyTagsToSnapshot":false}}}}`},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(fixture.name, []byte(fixture.content), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			want := map[string]bool{"RDS.43": true, "Neptune.4": true, "Neptune.7": true, "Neptune.8": true}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || finding.Control.Framework != "AWS Security Hub CSPM" || !want[finding.Control.Control] {
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+				delete(want, finding.Control.Control)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing controls: %v", want)
+			}
+		})
+	}
+}

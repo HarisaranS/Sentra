@@ -1,0 +1,79 @@
+package scan
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestRepositoryScanUsesCommittedFiles(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires Git")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	git("init", "-q")
+	file := filepath.Join(dir, "Gemfile.lock")
+	old := []byte("GEM\n  remote: https://rubygems.org/\n  specs:\n    example (1.2.3)\n")
+	if err := os.WriteFile(file, old, 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "Gemfile.lock")
+	git("-c", "user.email=test@example.test", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+	if err := os.WriteFile(file, []byte(strings.Replace(string(old), "1.2.3", "2.0.0", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Repository(context.Background(), dir, "HEAD")
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Version != "1.2.3" {
+		t.Fatalf("committed inventory: %+v %v", result.Packages, err)
+	}
+}
+
+func TestNewLockfilesAndInfrastructureOnly(t *testing.T) {
+	dir := t.TempDir()
+	for name, data := range map[string]string{
+		"packages.lock.json": `{"version":1,"dependencies":{"net8.0":{"Example.Pkg":{"type":"Direct","resolved":"1.02.3.0+build"},"Local":{"type":"Project"}}}}`,
+		"Gemfile.lock":       "GIT\n  remote: https://private.example/\n  specs:\n    example (4.0.0)\n\nGEM\n  remote: https://rubygems.org/\n  specs:\n    example (1.2.3-x86_64-linux)\n",
+		"pod.yaml":           "apiVersion: v1\nkind: Pod\nmetadata:\n  name: test\nspec:\n  hostPID: true\n  containers:\n    - name: app\n      image: example:1\n",
+		"license.go":         "// SPDX-License-Identifier: (MIT OR Apache-2.0)\npackage test\n",
+		"key.txt":            "-----BEGIN PRIVATE KEY-----\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := Directory(context.Background(), dir)
+	if err != nil || len(report.Packages) != 2 || len(report.Licenses) != 1 || report.Licenses[0].Expression != "(MIT OR Apache-2.0)" || !slices.ContainsFunc(report.Packages, func(p Package) bool {
+		return p.Ecosystem == "nuget" && p.Name == "example.pkg" && p.Version == "1.2.3"
+	}) || !slices.ContainsFunc(report.Packages, func(p Package) bool {
+		return p.Ecosystem == "rubygems" && p.Name == "example" && p.Version == "1.2.3"
+	}) {
+		t.Fatalf("package inventory: %+v, %v", report.Packages, err)
+	}
+	iac, err := Infrastructure(context.Background(), dir)
+	if err != nil || len(iac.Packages) != 0 || len(iac.Findings) != 0 || len(iac.Licenses) != 0 || len(iac.Misconfigurations) == 0 {
+		t.Fatalf("IaC-only result: %+v, %v", iac, err)
+	}
+}
+
+func TestGradleLockedCoordinates(t *testing.T) {
+	data := []byte("# generated\norg.example:widget:1.2.3=compileClasspath,runtimeClasspath\nempty=annotationProcessor\n")
+	packages, err := additionalPackages("subproject/gradle.lockfile", data)
+	if err != nil || len(packages) != 1 || packages[0].Ecosystem != "maven" || packages[0].Name != "org.example:widget" || packages[0].Version != "1.2.3" {
+		t.Fatalf("unexpected Gradle inventory: %+v, %v", packages, err)
+	}
+	roundtrip, ok := packageURLIdentity("pkg:maven/org.example/widget@1.2.3")
+	if !ok || roundtrip.Name != packages[0].Name || roundtrip.Ecosystem != packages[0].Ecosystem {
+		t.Fatalf("unexpected Maven PURL: %+v", roundtrip)
+	}
+}

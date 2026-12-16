@@ -1,0 +1,103 @@
+{{- $digest := required "image.digest must be the published image's SHA-256 digest" .Values.image.digest -}}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" $digest) -}}
+{{- fail "image.digest must match sha256 followed by 64 lowercase hex characters" -}}
+{{- end -}}
+{{- if and .Values.identity.oidc .Values.identity.saml -}}
+{{- fail "set only one of identity.oidc and identity.saml" -}}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sentra.name" . }}
+  labels:
+    {{- include "sentra.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sentra.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sentra.selector" . | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: control-plane
+          image: {{ printf "%s@%s" (required "image.repository must name the published Sentra image" .Values.image.repository) $digest | quote }}
+          args:
+            - serve
+            - --listen=:8443
+            - --tls-cert=/etc/sentra/tls.crt
+            - --tls-key=/etc/sentra/tls.key
+            - --client-ca=/etc/sentra/client-ca.pem
+            - --tokens=/etc/sentra/tokens.json
+            - --postgres-dsn-file=/etc/sentra/postgres.dsn
+            {{- if .Values.projects }}
+            - --projects=/etc/sentra/projects.json
+            {{- end }}
+            {{- if and .Values.trendPostgres (not .Values.projects) }}
+            {{- fail "trendPostgres requires projects" }}
+            {{- end }}
+            {{- if .Values.trendPostgres }}
+            - --trend-postgres-dsn-file=/etc/sentra/trend.dsn
+            {{- end }}
+            {{- if .Values.trendTimescale }}
+            {{- if not .Values.trendPostgres }}
+            {{- fail "trendTimescale requires trendPostgres" }}
+            {{- end }}
+            - --trend-timescale
+            {{- end }}
+            {{- if .Values.identity.oidc }}
+            - --oidc-config=/etc/sentra/oidc.json
+            {{- end }}
+            {{- if .Values.identity.saml }}
+            - --saml-config=/etc/sentra/saml.json
+            {{- end }}
+            {{- if .Values.signing.reportKeys }}
+            - --report-keys=/etc/sentra/report-keys.json
+            {{- end }}
+            {{- if .Values.signing.runtimeKeys }}
+            - --runtime-keys=/etc/sentra/runtime-keys.json
+            {{- end }}
+          ports:
+            - name: mtls
+              containerPort: 8443
+          startupProbe:
+            tcpSocket:
+              port: mtls
+            failureThreshold: 18
+            periodSeconds: 5
+          readinessProbe:
+            tcpSocket:
+              port: mtls
+          livenessProbe:
+            tcpSocket:
+              port: mtls
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: credentials
+              mountPath: /etc/sentra
+              readOnly: true
+      volumes:
+        - name: credentials
+          secret:
+            secretName: {{ required "credentialsSecret must name an existing Sentra Secret" .Values.credentialsSecret | quote }}
+            defaultMode: 0440

@@ -1,0 +1,74 @@
+package scan
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclparse"
+)
+
+func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
+	parser := hclparse.NewParser()
+	var file *hcl.File
+	var diagnostics hcl.Diagnostics
+	if strings.HasSuffix(filename, ".tf.json") {
+		file, diagnostics = parser.ParseJSON(raw, filename)
+	} else {
+		file, diagnostics = parser.ParseHCL(raw, filename)
+	}
+	if diagnostics.HasErrors() {
+		return fmt.Errorf("%q: invalid Terraform configuration at line %d", filename, diagnosticLine(diagnostics))
+	}
+	resources, _, diagnostics := file.Body.PartialContent(&hcl.BodySchema{
+		Blocks: []hcl.BlockHeaderSchema{{Type: "resource", LabelNames: []string{"type", "name"}}},
+	})
+	if diagnostics.HasErrors() {
+		return fmt.Errorf("%q: invalid Terraform resource declaration at line %d", filename, diagnosticLine(diagnostics))
+	}
+	for _, block := range resources.Blocks {
+		kind, name := block.Labels[0], block.Labels[1]
+		rules := literalBooleanRules[kind]
+		if len(rules) == 0 {
+			continue
+		}
+		schema := &hcl.BodySchema{}
+		for _, rule := range rules {
+			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: rule.property})
+		}
+		if kind == "aws_rds_cluster" {
+			for _, name := range rdsClusterRestoreFields {
+				schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: name})
+			}
+		}
+		content, _, diagnostics := block.Body.PartialContent(schema)
+		if diagnostics.HasErrors() {
+			return fmt.Errorf("%q: invalid Terraform attributes at line %d", filename, diagnosticLine(diagnostics))
+		}
+		properties := make(map[string]json.RawMessage, len(content.Attributes))
+		for name, attribute := range content.Attributes {
+			span := attribute.Expr.Range()
+			value := bytes.TrimSpace(raw[span.Start.Byte:span.End.Byte])
+			if bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false")) || slices.Contains(rdsClusterRestoreFields, name) {
+				properties[name] = value
+			}
+		}
+		pointer := "/resource/" + terraformPointerToken(kind) + "/" + terraformPointerToken(name)
+		if err := checkTerraformProperties(filename, kind, pointer, properties, result); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func diagnosticLine(diagnostics hcl.Diagnostics) int {
+	for _, diagnostic := range diagnostics {
+		if diagnostic.Severity == hcl.DiagError && diagnostic.Subject != nil {
+			return diagnostic.Subject.Start.Line
+		}
+	}
+	return 1
+}

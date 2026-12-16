@@ -1,0 +1,99 @@
+{{- if .Values.marketplace.enabled }}
+{{- $name := printf "%s-marketplace" (.Release.Name | trunc 50 | trimSuffix "-") }}
+{{- $secret := required "marketplace.credentialsSecret must name an existing TLS Secret" .Values.marketplace.credentialsSecret }}
+{{- $claim := required "marketplace.existingClaim must name an existing persistent volume claim" .Values.marketplace.existingClaim }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: sentra-marketplace
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentra-marketplace
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentra-marketplace
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: marketplace
+          image: {{ printf "%s@%s" .Values.image.repository .Values.image.digest | quote }}
+          args:
+            - plugin-market
+            - serve
+            - --managed
+            - --listen=:8444
+            - --root=/var/lib/sentra-market
+            - --tls-cert=/etc/sentra-market/tls.crt
+            - --tls-key=/etc/sentra-market/tls.key
+            {{- if .Values.marketplace.remoteAdmin }}
+            - --admin-config=/etc/sentra-market/admin.json
+            {{- end }}
+          ports:
+            - name: https
+              containerPort: 8444
+          readinessProbe:
+            tcpSocket:
+              port: https
+          livenessProbe:
+            tcpSocket:
+              port: https
+          resources:
+            {{- toYaml .Values.marketplace.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: credentials
+              mountPath: /etc/sentra-market
+              readOnly: true
+            - name: records
+              mountPath: /var/lib/sentra-market
+      volumes:
+        - name: credentials
+          secret:
+            secretName: {{ $secret | quote }}
+            defaultMode: 0440
+        - name: records
+          persistentVolumeClaim:
+            claimName: {{ $claim | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: sentra-marketplace
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: sentra-marketplace
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - name: https
+      port: 8444
+      targetPort: https
+{{- end }}

@@ -1,0 +1,218 @@
+package scan
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+func analyzeIaC(filename string, data []byte, result *Result) error {
+	switch path.Ext(filename) {
+	case ".tf":
+		return analyzeTerraformSource(filename, data, result)
+	case ".json":
+		if strings.HasSuffix(filename, ".tf.json") {
+			return analyzeTerraformSource(filename, data, result)
+		}
+		if err := analyzeKubernetesJSON(filename, data, result); err != nil {
+			return err
+		}
+		if err := analyzeTerraformJSON(filename, data, result); err != nil {
+			return err
+		}
+		return analyzeCloudFormation(filename, data, 0, result)
+	case ".yaml", ".yml":
+		cloudFormation := bytes.Contains(data, []byte("Resources")) && bytes.Contains(data, []byte("AWS::"))
+		if !bytes.Contains(data, []byte("apiVersion")) && !cloudFormation {
+			return nil
+		}
+		decoder := yaml.NewDecoder(bytes.NewReader(data))
+		for document := 1; ; document++ {
+			var node yaml.Node
+			err := decoder.Decode(&node)
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil || document > 1000 {
+				return fmt.Errorf("%q: malformed infrastructure YAML or document limit exceeded at document %d", filename, document)
+			}
+			if len(node.Content) == 0 || !infrastructureYAML(node.Content[0]) {
+				continue
+			}
+			var object map[string]any
+			if err := node.Decode(&object); err != nil {
+				return fmt.Errorf("%q: invalid infrastructure YAML at document %d", filename, document)
+			}
+			raw, err := json.Marshal(object)
+			if err != nil {
+				return fmt.Errorf("%q: unsupported infrastructure YAML value at document %d", filename, document)
+			}
+			if err := analyzeKubernetesObject(filename, raw, "", document, 0, result); err != nil {
+				return err
+			}
+			if err := analyzeCloudFormation(filename, raw, document, result); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+}
+
+func infrastructureYAML(node *yaml.Node) bool {
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		switch node.Content[index].Value {
+		case "apiVersion", "Resources", "<<":
+			return true
+		}
+	}
+	return false
+}
+
+type terraformModule struct {
+	Resources []struct {
+		Type   string                     `json:"type"`
+		Mode   string                     `json:"mode"`
+		Values map[string]json.RawMessage `json:"values"`
+	} `json:"resources"`
+	Children []terraformModule `json:"child_modules"`
+}
+
+type literalBooleanRule struct {
+	property, id, message string
+	unsafe                bool
+}
+
+var literalBooleanRules = map[string][]literalBooleanRule{
+	"aws_db_instance": {
+		{"publicly_accessible", "public-rds", "The RDS instance is configured to be publicly accessible.", true},
+		{"storage_encrypted", "rds-storage-unencrypted", "RDS storage encryption is explicitly disabled.", false},
+		{"deletion_protection", "rds-instance-deletion-protection-disabled", "RDS instance deletion protection is explicitly disabled.", false},
+	},
+	"aws_rds_cluster": {
+		{"deletion_protection", "rds-cluster-deletion-protection-disabled", "RDS cluster deletion protection is explicitly disabled.", false},
+		{"storage_encrypted", "rds-cluster-storage-unencrypted", "RDS cluster storage encryption is explicitly disabled.", false},
+	},
+	"aws_db_proxy": {
+		{"require_tls", "rds-proxy-tls-not-required", "The RDS proxy explicitly permits connections without requiring TLS.", false},
+	},
+	"aws_neptune_cluster": {
+		{"deletion_protection", "neptune-deletion-protection-disabled", "Neptune cluster deletion protection is explicitly disabled.", false},
+		{"iam_database_authentication_enabled", "neptune-iam-auth-disabled", "Neptune IAM database authentication is explicitly disabled.", false},
+		{"copy_tags_to_snapshot", "neptune-snapshot-tags-disabled", "Copying Neptune cluster tags to snapshots is explicitly disabled.", false},
+	},
+	"aws_dynamodb_table": {
+		{"deletion_protection_enabled", "dynamodb-deletion-protection-disabled", "DynamoDB table deletion protection is explicitly disabled.", false},
+	},
+	"aws_docdb_cluster": {
+		{"deletion_protection", "docdb-deletion-protection-disabled", "DocumentDB cluster deletion protection is explicitly disabled.", false},
+		{"storage_encrypted", "docdb-unencrypted", "DocumentDB cluster storage encryption is explicitly disabled.", false},
+	},
+	"aws_redshift_cluster": {
+		{"publicly_accessible", "redshift-public-access", "The Redshift cluster is explicitly configured for public access.", true},
+		{"encrypted", "redshift-unencrypted", "Redshift cluster encryption is explicitly disabled.", false},
+		{"enhanced_vpc_routing", "redshift-enhanced-vpc-routing-disabled", "Redshift enhanced VPC routing is explicitly disabled.", false},
+	},
+	"aws_efs_file_system": {{"encrypted", "efs-unencrypted", "EFS file system encryption is explicitly disabled.", false}},
+	"aws_elasticache_replication_group": {
+		{"transit_encryption_enabled", "elasticache-transit-unencrypted", "ElastiCache replication group encryption in transit is explicitly disabled.", false},
+	},
+	"aws_ebs_volume": {{"encrypted", "ebs-unencrypted", "EBS volume encryption is explicitly disabled.", false}},
+	"aws_s3_bucket_public_access_block": {
+		{"block_public_acls", "s3-public-access-block", "Blocking public S3 ACLs is explicitly disabled.", false},
+		{"block_public_policy", "s3-public-access-block", "Blocking public S3 policies is explicitly disabled.", false},
+		{"ignore_public_acls", "s3-public-access-block", "Ignoring public S3 ACLs is explicitly disabled.", false},
+		{"restrict_public_buckets", "s3-public-access-block", "Restricting public S3 buckets is explicitly disabled.", false},
+	},
+}
+
+func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
+	if !bytes.Contains(raw, []byte(`"planned_values"`)) {
+		return nil
+	}
+	var plan struct {
+		Format  string `json:"format_version"`
+		Planned struct {
+			Root *terraformModule `json:"root_module"`
+		} `json:"planned_values"`
+	}
+	if json.Unmarshal(raw, &plan) != nil {
+		return fmt.Errorf("%q: invalid Terraform plan JSON", filename)
+	}
+	if plan.Format == "" {
+		return nil
+	}
+	if !strings.HasPrefix(plan.Format, "1.") {
+		return fmt.Errorf("%q: unsupported Terraform plan format", filename)
+	}
+	if plan.Planned.Root == nil {
+		return nil
+	}
+	type entry struct {
+		module  *terraformModule
+		pointer string
+	}
+	pending := []entry{{plan.Planned.Root, "/planned_values/root_module"}}
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		for index, resource := range current.module.Resources {
+			if resource.Mode != "managed" {
+				continue
+			}
+			if err := checkTerraformProperties(filename, resource.Type, fmt.Sprintf("%s/resources/%d/values", current.pointer, index), resource.Values, result); err != nil {
+				return err
+			}
+		}
+		if recordCount(*result) > maxResultRecords {
+			return errors.New("Terraform findings exceed the record limit")
+		}
+		for index := len(current.module.Children) - 1; index >= 0; index-- {
+			pending = append(pending, entry{&current.module.Children[index], fmt.Sprintf("%s/child_modules/%d", current.pointer, index)})
+		}
+	}
+	return nil
+}
+
+func terraformPointerToken(value string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(value, "~", "~0"), "/", "~1")
+}
+
+var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
+
+func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
+	for _, rule := range literalBooleanRules[kind] {
+		if rule.id == "rds-cluster-storage-unencrypted" && terraformClusterInheritsEncryption(properties) {
+			continue
+		}
+		var value *bool
+		if json.Unmarshal(properties[rule.property], &value) != nil || value == nil || *value != rule.unsafe {
+			continue
+		}
+		if recordCount(*result) >= maxResultRecords {
+			return errors.New("Terraform findings exceed the record limit")
+		}
+		result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+			Rule: "terraform-" + rule.id, Path: filename, Pointer: pointer + "/" + rule.property, Severity: "high", Message: rule.message,
+		})
+	}
+	return nil
+}
+
+func terraformClusterInheritsEncryption(properties map[string]json.RawMessage) bool {
+	for _, name := range rdsClusterRestoreFields {
+		if value := bytes.TrimSpace(properties[name]); len(value) != 0 && !bytes.Equal(value, []byte("null")) && !bytes.Equal(value, []byte(`""`)) {
+			return true
+		}
+	}
+	return false
+}

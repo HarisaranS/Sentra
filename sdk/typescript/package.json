@@ -1,0 +1,9 @@
+{
+  "name": "sentra-inventory-sdk",
+  "version": "0.1.0",
+  "description": "Mutual-TLS client for Sentra's project inventory API",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "files": ["sentra.mjs", "sentra.d.mts"],
+  "exports": { "types": "./sentra.d.mts", "import": "./sentra.mjs" }
+}

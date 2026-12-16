@@ -1,0 +1,45 @@
+name: Sentra scan
+description: Scan a local target with an existing Sentra binary and write a JSON report
+inputs:
+  binary:
+    description: Path to the Sentra executable
+    default: ./sentra
+  target:
+    description: Local scan target
+    default: .
+  mode:
+    description: Sentra scan mode
+    default: fs
+  report:
+    description: JSON output path
+    default: sentra-report.json
+  db:
+    description: Local advisory snapshot
+    default: ''
+  db-trust:
+    description: Verified release policy file for the snapshot
+    default: ''
+  db-max-age:
+    description: Maximum age of the snapshot as a Go duration
+    default: ''
+  secret-rules:
+    description: JSON custom secret rule file
+    default: ''
+  block-findings:
+    description: Fail the step when the scan finds a policy violation
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SENTRA_BINARY: ${{ inputs.binary }}
+        SENTRA_TARGET: ${{ inputs.target }}
+        SENTRA_SCAN_MODE: ${{ inputs.mode }}
+        SENTRA_REPORT: ${{ inputs.report }}
+        SENTRA_DB: ${{ inputs.db }}
+        SENTRA_DB_TRUST: ${{ inputs['db-trust'] }}
+        SENTRA_DB_MAX_AGE: ${{ inputs['db-max-age'] }}
+        SENTRA_SECRET_RULES: ${{ inputs['secret-rules'] }}
+        SENTRA_BLOCK_FINDINGS: ${{ inputs['block-findings'] }}
+      run: sh "$GITHUB_ACTION_PATH/../scan.sh"

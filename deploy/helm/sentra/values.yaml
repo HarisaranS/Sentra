@@ -1,0 +1,35 @@
+image:
+  repository: ""
+  digest: ""
+imagePullSecrets: []
+replicas: 1
+projects: false
+trendPostgres: false
+trendTimescale: false
+credentialsSecret: ""
+identity:
+  oidc: false
+  saml: false
+signing:
+  reportKeys: false
+  runtimeKeys: false
+service:
+  type: ClusterIP
+  port: 8443
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+marketplace:
+  enabled: false
+  credentialsSecret: ""
+  existingClaim: ""
+  remoteAdmin: false
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi

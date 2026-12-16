@@ -1,0 +1,135 @@
+package scan
+
+import (
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var nugetName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$`)
+var nugetVersion = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){0,3}(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?$`)
+var gemPlatform = regexp.MustCompile(`^(?:x86_64|x86|x64|x86_64h|aarch64|arm64|arm|universal|java)(?:[-_][a-z0-9_.-]+)?$`)
+var gemSpec = regexp.MustCompile(`^    ([a-zA-Z0-9][a-zA-Z0-9_.-]*) \(([0-9][a-zA-Z0-9_.-]*)\)$`)
+
+func canonicalNuGet(version string) (string, bool) {
+	if !nugetVersion.MatchString(version) {
+		return "", false
+	}
+	version, _, _ = strings.Cut(version, "+")
+	core, suffix, hasSuffix := strings.Cut(version, "-")
+	fields := strings.Split(core, ".")
+	for index, value := range fields {
+		number, err := strconv.ParseUint(value, 10, 32)
+		if err != nil {
+			return "", false
+		}
+		fields[index] = strconv.FormatUint(number, 10)
+	}
+	for len(fields) < 3 {
+		fields = append(fields, "0")
+	}
+	if len(fields) == 4 && fields[3] == "0" {
+		fields = fields[:3]
+	}
+	core = strings.Join(fields, ".")
+	if hasSuffix {
+		core += "-" + strings.ToLower(suffix)
+	}
+	return core, true
+}
+
+func nugetPackages(filename string, data []byte) ([]Package, error) {
+	var lock struct {
+		Version      int `json:"version"`
+		Dependencies map[string]map[string]struct {
+			Type     string `json:"type"`
+			Resolved string `json:"resolved"`
+		} `json:"dependencies"`
+	}
+	if json.Unmarshal(data, &lock) != nil || lock.Version < 1 || lock.Version > 3 || lock.Dependencies == nil {
+		return nil, errors.New("invalid or unsupported NuGet lockfile")
+	}
+	var packages []Package
+	for _, target := range lock.Dependencies {
+		for name, item := range target {
+			if strings.EqualFold(item.Type, "project") {
+				continue
+			}
+			version, ok := canonicalNuGet(item.Resolved)
+			if !ok || !nugetName.MatchString(name) {
+				return nil, errors.New("invalid NuGet package identity")
+			}
+			packages = append(packages, Package{Ecosystem: "nuget", Name: strings.ToLower(name), Version: version, Source: filename})
+		}
+	}
+	return packages, nil
+}
+
+func dotnetRuntimePackages(filename string, data []byte) ([]Package, error) {
+	var manifest struct {
+		RuntimeTarget struct{ Name string }
+		Targets       map[string]map[string]json.RawMessage
+		Libraries     map[string]struct{ Type string }
+	}
+	if json.Unmarshal(data, &manifest) != nil || manifest.Libraries == nil || manifest.RuntimeTarget.Name == "" {
+		return nil, errors.New("invalid .NET runtime dependency manifest")
+	}
+	target, exists := manifest.Targets[manifest.RuntimeTarget.Name]
+	if !exists {
+		return nil, errors.New("missing selected .NET runtime dependency target")
+	}
+	var packages []Package
+	for coordinate := range target {
+		if manifest.Libraries[coordinate].Type != "package" {
+			continue
+		}
+		name, rawVersion, ok := strings.Cut(coordinate, "/")
+		version, valid := canonicalNuGet(rawVersion)
+		if !ok || !valid || !nugetName.MatchString(name) {
+			return nil, errors.New("invalid .NET runtime package identity")
+		}
+		if len(packages) >= maxResultRecords {
+			return nil, errors.New(".NET runtime inventory exceeds the scan record limit")
+		}
+		packages = append(packages, Package{Ecosystem: "nuget", Name: strings.ToLower(name), Version: version, Source: filename})
+	}
+	slices.SortFunc(packages, func(a, b Package) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Version, b.Version)
+	})
+	return packages, nil
+}
+
+func gemPackages(filename string, data []byte) ([]Package, error) {
+	inGem, inSpecs, public, hasRemote := false, false, false, false
+	var packages []Package
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		switch {
+		case line == "":
+		case line[0] != ' ':
+			inGem, inSpecs, public, hasRemote = line == "GEM", false, true, false
+		case inGem && strings.HasPrefix(line, "  remote: "):
+			if !inSpecs {
+				hasRemote = true
+				public = public && strings.TrimSuffix(strings.TrimPrefix(line, "  remote: "), "/") == "https://rubygems.org"
+			}
+		case inGem && line == "  specs:":
+			inSpecs = true
+		case inGem && inSpecs && public && hasRemote:
+			if match := gemSpec.FindStringSubmatch(line); len(match) != 0 {
+				version := match[2]
+				if core, suffix, ok := strings.Cut(version, "-"); ok && gemPlatform.MatchString(suffix) {
+					version = core
+				}
+				packages = append(packages, Package{Ecosystem: "rubygems", Name: match[1], Version: version, Source: filename})
+			}
+		}
+	}
+	return packages, nil
+}

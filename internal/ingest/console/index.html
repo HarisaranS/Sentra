@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sentra Console</title>
+  <link rel="stylesheet" href="/console.css">
+  <script type="module" src="/console.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <a class="brand" href="/" aria-label="Sentra console"><span class="mark" aria-hidden="true"></span>Sentra</a>
+    <div class="account" id="account" hidden>
+      <span id="identity"></span><button type="button" id="logout" class="quiet">Sign out</button>
+    </div>
+  </header>
+  <main>
+    <section id="sign-in" class="signin">
+      <h1>Connect to Sentra</h1>
+      <p>Use a viewer or administrator token for this tenant.</p>
+      <form id="login">
+        <label for="token">Access token</label>
+        <input id="token" name="token" type="password" autocomplete="off" minlength="32" maxlength="256" required>
+        <button type="submit" class="primary">Connect</button>
+      </form>
+      <p id="sso-option" hidden><a href="/auth/login">Sign in with your identity provider</a></p>
+      <p id="login-error" class="notice" role="alert" hidden></p>
+    </section>
+    <div id="workspace" hidden>
+      <nav aria-label="Console sections">
+        <button type="button" class="tab" data-section="projects" hidden>Projects</button>
+        <button type="button" class="tab" data-section="reports" aria-current="page">Scan reports</button>
+        <button type="button" class="tab" data-section="runtime-captures">Runtime captures</button>
+        <button type="button" class="tab" data-section="waivers">Waivers</button>
+        <button type="button" class="tab" data-section="agents" id="agents-tab" hidden>Managed agents</button>
+        <button type="button" class="tab" data-section="rego-policies">Rego policies</button>
+        <button type="button" class="tab" data-section="audit" id="audit-tab" hidden>Audit log</button>
+      </nav>
+      <section class="work-header">
+        <div><h1 id="heading">Scan reports</h1><p id="description">Stored scan results for this tenant.</p></div>
+        <button type="button" id="refresh" class="quiet">Refresh</button>
+      </section>
+      <p id="status" role="status"></p>
+      <div class="columns">
+        <section class="ledger" aria-label="Stored records">
+          <div id="items"></div>
+          <div class="pagination"><button type="button" id="more" class="quiet" hidden>Load more</button></div>
+        </section>
+        <section class="details" aria-label="Record details" id="detail"><p>Select a record to inspect its details.</p></section>
+      </div>
+    </div>
+  </main>
+  <dialog id="waiver-dialog">
+    <form id="waiver-form">
+      <h2>Request a waiver</h2>
+      <p id="waiver-target"></p>
+      <label for="waiver-reason">Reason</label>
+      <textarea id="waiver-reason" maxlength="1024" required></textarea>
+      <label for="waiver-expires">Expires at</label>
+      <input id="waiver-expires" type="datetime-local" required>
+      <p id="waiver-error" class="notice" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" id="waiver-cancel" class="quiet">Cancel</button>
+        <button type="submit" class="primary">Submit request</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

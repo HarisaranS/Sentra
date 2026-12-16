@@ -1,0 +1,323 @@
+package scan
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash"
+	"io"
+	"os"
+	"strings"
+)
+
+const (
+	ociIndex    = "application/vnd.oci.image.index.v1+json"
+	ociManifest = "application/vnd.oci.image.manifest.v1+json"
+	ociConfig   = "application/vnd.oci.image.config.v1+json"
+	ociLayer    = "application/vnd.oci.image.layer.v1.tar"
+)
+
+type descriptor struct {
+	MediaType   string            `json:"mediaType"`
+	Digest      string            `json:"digest"`
+	Size        int64             `json:"size"`
+	Annotations map[string]string `json:"annotations"`
+	Platform    *ociPlatform      `json:"platform"`
+}
+
+type ociPlatform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant"`
+}
+
+type ociImageIndex struct {
+	SchemaVersion int          `json:"schemaVersion"`
+	Manifests     []descriptor `json:"manifests"`
+}
+
+func validOCIPlatform(platform string) bool {
+	parts := strings.Split(platform, "/")
+	if len(parts) < 2 || len(parts) > 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || strings.ContainsFunc(part, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-')
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+type ociOpen func(name string) (io.ReadCloser, int64, error)
+
+func scanOCI(ctx context.Context, file io.ReaderAt, entries map[string]archiveEntry, ref, platform string) (Result, error) {
+	return scanOCIStore(ctx, func(name string) (io.ReadCloser, int64, error) {
+		entry, exists := entries[name]
+		if !exists {
+			return nil, 0, os.ErrNotExist
+		}
+		return io.NopCloser(io.NewSectionReader(file, entry.offset, entry.size)), entry.size, nil
+	}, ref, platform)
+}
+
+func scanOCIDirectory(ctx context.Context, directory, ref, platform string) (Result, error) {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return Result{}, err
+	}
+	defer root.Close()
+	return scanOCIStore(ctx, func(name string) (io.ReadCloser, int64, error) {
+		file, err := openOCIRootFile(root, name)
+		if err != nil {
+			return nil, 0, err
+		}
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			file.Close()
+			return nil, 0, fmt.Errorf("OCI member %q must be a regular file", name)
+		}
+		return file, info.Size(), nil
+	}, ref, platform)
+}
+
+func readOCIJSON(ctx context.Context, open ociOpen, name string, dst any) error {
+	file, size, err := open(name)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	if size <= 0 || size > maxSourceBytes {
+		return errors.New("OCI metadata exceeds the size limit")
+	}
+	raw, err := io.ReadAll(io.LimitReader(contextReader{ctx, file}, maxSourceBytes+1))
+	if err != nil || int64(len(raw)) != size {
+		return errors.New("could not read complete OCI metadata")
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Result, error) {
+	var layout struct {
+		Version string `json:"imageLayoutVersion"`
+	}
+	if err := readOCIJSON(ctx, open, "oci-layout", &layout); err != nil || layout.Version != "1.0.0" {
+		return Result{}, errors.New("expected OCI image layout version 1.0.0")
+	}
+	var index ociImageIndex
+	if err := readOCIJSON(ctx, open, "index.json", &index); err != nil || index.SchemaVersion != 2 || index.Manifests == nil {
+		return Result{}, errors.New("invalid OCI image index")
+	}
+	var candidates []descriptor
+	for _, candidate := range index.Manifests {
+		if ref == "" || candidate.Annotations["org.opencontainers.image.ref.name"] == ref {
+			candidates = append(candidates, candidate)
+		}
+	}
+	selected, err := selectOCIManifest(ctx, open, candidates, platform)
+	if err != nil {
+		return Result{}, err
+	}
+	manifestData, err := readVerifiedOCIJSON(ctx, open, selected)
+	if err != nil {
+		return Result{}, err
+	}
+	var manifest struct {
+		SchemaVersion int          `json:"schemaVersion"`
+		Config        descriptor   `json:"config"`
+		Layers        []descriptor `json:"layers"`
+	}
+	if json.Unmarshal(manifestData, &manifest) != nil || manifest.SchemaVersion != 2 || manifest.Layers == nil || manifest.Config.MediaType != ociConfig {
+		return Result{}, errors.New("invalid OCI image manifest")
+	}
+	if platform == "" {
+		if err := verifyOCIBlob(ctx, open, manifest.Config, maxSourceBytes); err != nil {
+			return Result{}, err
+		}
+	} else {
+		raw, err := readVerifiedOCIJSON(ctx, open, manifest.Config)
+		if err != nil {
+			return Result{}, err
+		}
+		var config ociPlatform
+		if json.Unmarshal(raw, &config) != nil {
+			return Result{}, errors.New("invalid OCI image config")
+		}
+		base := config.OS + "/" + config.Architecture
+		if platform != base && platform != base+"/"+config.Variant &&
+			!(config.Variant == "" && strings.HasPrefix(platform, base+"/")) {
+			return Result{}, errors.New("selected OCI image config does not match the platform")
+		}
+	}
+
+	files := make(map[string]imageFile)
+	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
+	for _, layer := range manifest.Layers {
+		if layer.MediaType != ociLayer && layer.MediaType != ociLayer+"+gzip" && layer.MediaType != ociLayer+"+zstd" {
+			return Result{}, fmt.Errorf("unsupported OCI layer media type %q", layer.MediaType)
+		}
+		blob, digest, err := openOCIBlob(open, layer, maxLayerBytes)
+		if err != nil {
+			return Result{}, err
+		}
+		sum := sha256.New()
+		layerErr := applyLayer(ctx, io.TeeReader(contextReader{ctx, blob}, sum), files, &budget)
+		blob.Close()
+		if layerErr != nil {
+			// Prefer the digest error when corruption made the layer unreadable.
+			if verifyErr := verifyOCIBlob(ctx, open, layer, maxLayerBytes); verifyErr != nil {
+				return Result{}, verifyErr
+			}
+			return Result{}, fmt.Errorf("OCI layer %s: %w", digest, layerErr)
+		}
+		if err := checkDigest(sum, digest); err != nil {
+			return Result{}, err
+		}
+	}
+	result, err := imageResult(ctx, files)
+	result.ImageManifest = selected.Digest
+	return result, err
+}
+
+// OCI indexes are ordered. Require an explicit selector if multiple distinct
+// images remain, including when a selector omits an architecture variant.
+func selectOCIManifest(ctx context.Context, open ociOpen, candidates []descriptor, platform string) (descriptor, error) {
+	type frame struct {
+		items []descriptor
+		p     *ociPlatform
+	}
+	stack := []frame{{items: candidates}}
+	visited := 0
+	var indexBytes int64
+	var selected descriptor
+	for len(stack) > 0 {
+		if err := ctx.Err(); err != nil {
+			return descriptor{}, err
+		}
+		current := &stack[len(stack)-1]
+		if len(current.items) == 0 {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		visited++
+		if visited > 4096 {
+			return descriptor{}, errors.New("OCI image index exceeds descriptor limit")
+		}
+		item := current.items[0]
+		current.items = current.items[1:]
+		p := item.Platform
+		if p == nil {
+			p = current.p
+		}
+		if platform != "" && p != nil {
+			base := p.OS + "/" + p.Architecture
+			if platform != base && platform != base+"/"+p.Variant &&
+				!(item.MediaType == ociIndex && p.Variant == "" && strings.HasPrefix(platform, base+"/")) {
+				continue
+			}
+		}
+		switch item.MediaType {
+		case ociIndex:
+			if len(stack) >= 8 {
+				return descriptor{}, errors.New("OCI image index exceeds nesting limit")
+			}
+			if item.Size <= 0 || item.Size > 16*maxSourceBytes-indexBytes {
+				return descriptor{}, errors.New("OCI image indexes exceed the metadata limit")
+			}
+			indexBytes += item.Size
+			raw, err := readVerifiedOCIJSON(ctx, open, item)
+			if err != nil {
+				return descriptor{}, err
+			}
+			var index ociImageIndex
+			if json.Unmarshal(raw, &index) != nil || index.SchemaVersion != 2 || index.Manifests == nil {
+				return descriptor{}, errors.New("invalid nested OCI image index")
+			}
+			stack = append(stack, frame{items: index.Manifests, p: p})
+		case ociManifest:
+			if platform != "" && p == nil {
+				continue
+			}
+			if selected.Digest != "" && (selected.Digest != item.Digest || selected.Size != item.Size) {
+				return descriptor{}, errors.New("multiple OCI images match; select a unique image with --ref and --platform")
+			}
+			if item.Digest == "" {
+				return descriptor{}, errors.New("missing OCI image digest")
+			}
+			selected = item
+		}
+	}
+	if selected.Digest == "" {
+		return descriptor{}, errors.New("no OCI image manifest matches the reference and platform")
+	}
+	return selected, nil
+}
+
+func readVerifiedOCIJSON(ctx context.Context, open ociOpen, item descriptor) ([]byte, error) {
+	blob, digest, err := openOCIBlob(open, item, maxSourceBytes)
+	if err != nil {
+		return nil, err
+	}
+	defer blob.Close()
+	sum := sha256.New()
+	raw, err := io.ReadAll(io.TeeReader(contextReader{ctx, blob}, sum))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) != item.Size {
+		return nil, errors.New("truncated OCI metadata blob")
+	}
+	return raw, checkDigest(sum, digest)
+}
+
+func openOCIBlob(open ociOpen, item descriptor, limit int64) (io.ReadCloser, string, error) {
+	digest, prefix := strings.CutPrefix(item.Digest, "sha256:")
+	decoded, err := hex.DecodeString(digest)
+	if !prefix || len(decoded) != sha256.Size || err != nil || digest != strings.ToLower(digest) {
+		return nil, "", errors.New("invalid OCI SHA-256 digest")
+	}
+	if item.Size <= 0 || item.Size > limit {
+		return nil, "", fmt.Errorf("invalid OCI blob size: %s", digest)
+	}
+	reader, size, err := open("blobs/sha256/" + digest)
+	if err != nil {
+		return nil, "", fmt.Errorf("open OCI blob %s: %w", digest, err)
+	}
+	if size != item.Size {
+		reader.Close()
+		return nil, "", fmt.Errorf("invalid OCI blob size: %s", digest)
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(reader, size), reader}, digest, nil
+}
+
+func verifyOCIBlob(ctx context.Context, open ociOpen, item descriptor, limit int64) error {
+	blob, digest, err := openOCIBlob(open, item, limit)
+	if err != nil {
+		return err
+	}
+	defer blob.Close()
+	sum := sha256.New()
+	n, err := io.Copy(sum, contextReader{ctx, blob})
+	if err != nil {
+		return err
+	}
+	if n != item.Size {
+		return fmt.Errorf("truncated OCI blob: %s", digest)
+	}
+	return checkDigest(sum, digest)
+}
+
+func checkDigest(sum hash.Hash, digest string) error {
+	if hex.EncodeToString(sum.Sum(nil)) != digest {
+		return fmt.Errorf("OCI blob digest mismatch: %s", digest)
+	}
+	return nil
+}

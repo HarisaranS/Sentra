@@ -1,0 +1,35 @@
+{
+  "name": "sentra-scan",
+  "displayName": "Sentra",
+  "version": "0.1.0",
+  "publisher": "sentra-local",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Linters"],
+  "main": "./extension.cjs",
+  "activationEvents": ["onCommand:sentra.scanWorkspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "commands": [{ "command": "sentra.scanWorkspace", "title": "Sentra: Scan Workspace" }],
+    "configuration": {
+      "title": "Sentra",
+      "properties": {
+        "sentra.executable": {
+          "type": "string",
+          "scope": "machine",
+          "default": "sentra",
+          "description": "Sentra on PATH or the absolute path to its executable."
+        },
+        "sentra.advisoryDatabase": {
+          "type": "string",
+          "scope": "resource",
+          "default": "",
+          "description": "Optional local advisory database path, relative to the workspace or absolute."
+        }
+      }
+    }
+  },
+  "scripts": { "test": "node --test" }
+}

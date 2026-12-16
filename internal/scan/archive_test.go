@@ -1,0 +1,121 @@
+package scan
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func TestArchiveInventory(t *testing.T) {
+	write := func(name string, entries map[string]string) string {
+		t.Helper()
+		filename := filepath.Join(t.TempDir(), name)
+		file, err := os.Create(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer := zip.NewWriter(file)
+		for entry, content := range entries {
+			dest, err := writer.Create(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = dest.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return filename
+	}
+	report, err := Archive(context.Background(), write("workload.jar", map[string]string{
+		"META-INF/maven/org.example/widget/pom.properties": "groupId=org.example\nartifactId=widget\nversion=1.2.3\n",
+		"requirements.txt": "Example_Wheel==2.1 # exact pin\nconditional==3.0; sys_platform == 'win32'\nother>=1.0\n",
+	}))
+	if err != nil || len(report.Packages) != 2 || !slices.ContainsFunc(report.Packages, func(pkg Package) bool {
+		return pkg.Ecosystem == "maven" && pkg.Name == "org.example:widget" && pkg.Version == "1.2.3"
+	}) || !slices.ContainsFunc(report.Packages, func(pkg Package) bool {
+		return pkg.Ecosystem == "pypi" && pkg.Name == "example-wheel" && pkg.Version == "2.1"
+	}) {
+		t.Fatalf("unexpected inventory: %+v, %v", report.Packages, err)
+	}
+	_, err = Archive(context.Background(), write("invalid.zip", map[string]string{"../requirements.txt": "bad==1"}))
+	if err == nil {
+		t.Fatal("ZIP entry outside archive root was accepted")
+	}
+}
+
+func TestEnterpriseJavaArchiveInventory(t *testing.T) {
+	pack := func(name, contents string) []byte {
+		t.Helper()
+		var buffer bytes.Buffer
+		writer := zip.NewWriter(&buffer)
+		entry, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = entry.Write([]byte(contents)); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buffer.Bytes()
+	}
+	war := pack("WEB-INF/classes/META-INF/maven/demo/web/pom.properties", "groupId=demo\nartifactId=web\nversion=1.2.3\n")
+	ear := pack("app/site.war", string(war))
+	filename := filepath.Join(t.TempDir(), "app.ear")
+	if err := os.WriteFile(filename, ear, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Archive(context.Background(), filename)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "demo:web" || result.Packages[0].Source != "app/site.war!/WEB-INF/classes/META-INF/maven/demo/web/pom.properties" {
+		t.Fatalf("unexpected EAR scan: %+v, %v", result.Packages, err)
+	}
+}
+
+func TestNestedWheelInventory(t *testing.T) {
+	var wheel bytes.Buffer
+	inner := zip.NewWriter(&wheel)
+	entry, err := inner.Create("example-1.2.3.dist-info/METADATA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte("Name: example\nVersion: 1.2.3\n\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := inner.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var bundle bytes.Buffer
+	outer := zip.NewWriter(&bundle)
+	entry, err = outer.Create("vendor/example-1.2.3-py3-none-any.whl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(wheel.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	filename := filepath.Join(t.TempDir(), "function.zip")
+	if err := os.WriteFile(filename, bundle.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Archive(context.Background(), filename)
+	const source = "vendor/example-1.2.3-py3-none-any.whl!/example-1.2.3.dist-info/METADATA"
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "example" || result.Packages[0].Source != source {
+		t.Fatalf("unexpected nested wheel inventory: %+v, %v", result.Packages, err)
+	}
+}

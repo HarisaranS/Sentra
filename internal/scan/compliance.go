@@ -1,0 +1,100 @@
+package scan
+
+type ControlReference struct {
+	Framework string `json:"framework"`
+	Control   string `json:"control"`
+	URL       string `json:"url"`
+}
+
+// IaCControl identifies the published control associated with a supported rule.
+func IaCControl(rule string) *ControlReference {
+	const pss = "https://kubernetes.io/docs/concepts/security/pod-security-standards/"
+	const rds = "https://docs.aws.amazon.com/controltower/latest/controlreference/rds-rules.html"
+	const redshift = "https://docs.aws.amazon.com/securityhub/latest/userguide/redshift-controls.html"
+	const dynamodb = "https://docs.aws.amazon.com/securityhub/latest/userguide/dynamodb-controls.html"
+	const docdb = "https://docs.aws.amazon.com/securityhub/latest/userguide/documentdb-controls.html"
+	const rdsSecurityHub = "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
+	const neptune = "https://docs.aws.amazon.com/securityhub/latest/userguide/neptune-controls.html"
+	switch rule {
+	case "terraform-rds-proxy-tls-not-required", "cloudformation-rds-proxy-tls-not-required":
+		return &ControlReference{"AWS Security Hub CSPM", "RDS.43", rdsSecurityHub}
+	case "terraform-neptune-deletion-protection-disabled", "cloudformation-neptune-deletion-protection-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "Neptune.4", neptune}
+	case "terraform-neptune-iam-auth-disabled", "cloudformation-neptune-iam-auth-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "Neptune.7", neptune}
+	case "terraform-neptune-snapshot-tags-disabled", "cloudformation-neptune-snapshot-tags-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "Neptune.8", neptune}
+	case "terraform-dynamodb-deletion-protection-disabled", "cloudformation-dynamodb-deletion-protection-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "DynamoDB.6", dynamodb}
+	case "terraform-docdb-deletion-protection-disabled", "cloudformation-docdb-deletion-protection-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "DocumentDB.5", docdb}
+	case "terraform-docdb-unencrypted", "cloudformation-docdb-unencrypted":
+		return &ControlReference{"AWS Security Hub CSPM", "DocumentDB.1", docdb}
+	case "terraform-redshift-public-access", "cloudformation-redshift-public-access":
+		return &ControlReference{"AWS Security Hub CSPM", "Redshift.1", redshift}
+	case "terraform-redshift-unencrypted", "cloudformation-redshift-unencrypted":
+		return &ControlReference{"AWS Security Hub CSPM", "Redshift.10", redshift}
+	case "terraform-redshift-enhanced-vpc-routing-disabled", "cloudformation-redshift-enhanced-vpc-routing-disabled":
+		return &ControlReference{"AWS Security Hub CSPM", "Redshift.7", redshift}
+	case "k8s-probe-host-override":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / Host Probes and Lifecycle Hooks (v1.34+)", pss}
+	case "k8s-selinux-options":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / SELinux", pss}
+	case "k8s-host-namespace":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / Host Namespaces", pss}
+	case "k8s-host-process":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / HostProcess", pss}
+	case "k8s-proc-mount":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / /proc Mount Type", pss}
+	case "k8s-baseline-capability":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / Capabilities", pss}
+	case "k8s-host-port":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / Host Ports", pss}
+	case "k8s-seccomp-unconfined":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / Seccomp", pss}
+	case "k8s-host-path":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / HostPath Volumes", pss}
+	case "k8s-privileged-container":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / Privileged Containers", pss}
+	case "k8s-privilege-escalation":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Restricted / Privilege Escalation", pss}
+	case "k8s-apparmor-unconfined":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Baseline / AppArmor", pss}
+	case "k8s-non-root-disabled":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Restricted / Running as Non-root", pss}
+	case "k8s-root-container":
+		return &ControlReference{"Kubernetes Pod Security Standards", "Restricted / Running as Non-root user", pss}
+	case "terraform-public-rds", "cloudformation-public-rds":
+		return &ControlReference{"AWS Control Tower", "CT.RDS.PR.23", rds}
+	case "terraform-rds-storage-unencrypted", "cloudformation-rds-storage-unencrypted":
+		return &ControlReference{"AWS Control Tower", "CT.RDS.PR.24", rds}
+	case "terraform-ebs-unencrypted", "cloudformation-ebs-unencrypted":
+		return &ControlReference{"AWS Control Tower", "CT.EC2.PR.7", "https://docs.aws.amazon.com/controltower/latest/controlreference/ec2-rules.html"}
+	case "cloudformation-rds-cluster-public-access":
+		return &ControlReference{"AWS Control Tower", "CT.RDS.PR.29", rds}
+	case "cloudformation-rds-cluster-storage-unencrypted", "terraform-rds-cluster-storage-unencrypted":
+		return &ControlReference{"AWS Control Tower", "CT.RDS.PR.16", rds}
+	case "cloudformation-rds-cluster-deletion-protection-disabled", "terraform-rds-cluster-deletion-protection-disabled":
+		return &ControlReference{"AWS Control Tower", "CT.RDS.PR.3", rds}
+	case "cloudformation-rds-instance-deletion-protection-disabled", "terraform-rds-instance-deletion-protection-disabled":
+		return &ControlReference{"AWS Control Tower", "CT.RDS.PR.13", rds}
+	case "cloudformation-ec2-interface-public-ip":
+		return &ControlReference{"AWS Control Tower", "CT.EC2.PR.8", "https://docs.aws.amazon.com/controltower/latest/controlreference/ec2-rules.html"}
+	case "cloudformation-s3-versioning-suspended":
+		return &ControlReference{"AWS Control Tower", "CT.S3.PR.11", "https://docs.aws.amazon.com/controltower/latest/controlreference/s3-rules.html"}
+	case "terraform-s3-public-access-block", "cloudformation-s3-public-access-block":
+		return &ControlReference{"AWS Control Tower", "CT.S3.PR.1", "https://docs.aws.amazon.com/controltower/latest/controlreference/s3-rules.html"}
+	case "terraform-efs-unencrypted", "cloudformation-efs-unencrypted":
+		return &ControlReference{"AWS Control Tower", "CT.ELASTICFILESYSTEM.PR.1", "https://docs.aws.amazon.com/controltower/latest/controlreference/efs-rules.html"}
+	case "terraform-elasticache-transit-unencrypted", "cloudformation-elasticache-transit-unencrypted":
+		return &ControlReference{"AWS Control Tower", "CT.ELASTICACHE.PR.5", "https://docs.aws.amazon.com/controltower/latest/controlreference/elasticache-rules.html"}
+	}
+	return nil
+}
+
+func MapIaCControls(result *Result) {
+	for index := range result.Misconfigurations {
+		finding := &result.Misconfigurations[index]
+		finding.Control = IaCControl(finding.Rule)
+	}
+}

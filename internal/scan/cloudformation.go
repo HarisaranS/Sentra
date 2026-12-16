@@ -1,0 +1,135 @@
+package scan
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+var cloudFormationRules = map[string][]literalBooleanRule{
+	"AWS::RDS::DBCluster": {
+		{"PubliclyAccessible", "rds-cluster-public-access", "The RDS cluster is explicitly configured for public access.", true},
+		{"StorageEncrypted", "rds-cluster-storage-unencrypted", "RDS cluster storage encryption is explicitly disabled.", false},
+		{"DeletionProtection", "rds-cluster-deletion-protection-disabled", "RDS cluster deletion protection is explicitly disabled.", false},
+	},
+	"AWS::RDS::DBInstance": {
+		{"DeletionProtection", "rds-instance-deletion-protection-disabled", "RDS instance deletion protection is explicitly disabled.", false},
+		{"PubliclyAccessible", "public-rds", "The RDS instance is explicitly configured for public access.", true},
+		{"StorageEncrypted", "rds-storage-unencrypted", "RDS storage encryption is explicitly disabled.", false},
+	},
+	"AWS::RDS::DBProxy": {
+		{"RequireTLS", "rds-proxy-tls-not-required", "The RDS proxy explicitly permits connections without requiring TLS.", false},
+	},
+	"AWS::Neptune::DBCluster": {
+		{"DeletionProtection", "neptune-deletion-protection-disabled", "Neptune cluster deletion protection is explicitly disabled.", false},
+		{"IamAuthEnabled", "neptune-iam-auth-disabled", "Neptune IAM database authentication is explicitly disabled.", false},
+		{"CopyTagsToSnapshot", "neptune-snapshot-tags-disabled", "Copying Neptune cluster tags to snapshots is explicitly disabled.", false},
+	},
+	"AWS::DynamoDB::Table": {
+		{"DeletionProtectionEnabled", "dynamodb-deletion-protection-disabled", "DynamoDB table deletion protection is explicitly disabled.", false},
+	},
+	"AWS::DocDB::DBCluster": {
+		{"DeletionProtection", "docdb-deletion-protection-disabled", "DocumentDB cluster deletion protection is explicitly disabled.", false},
+		{"StorageEncrypted", "docdb-unencrypted", "DocumentDB cluster storage encryption is explicitly disabled.", false},
+	},
+	"AWS::Redshift::Cluster": {
+		{"PubliclyAccessible", "redshift-public-access", "The Redshift cluster is explicitly configured for public access.", true},
+		{"Encrypted", "redshift-unencrypted", "Redshift cluster encryption is explicitly disabled.", false},
+		{"EnhancedVpcRouting", "redshift-enhanced-vpc-routing-disabled", "Redshift enhanced VPC routing is explicitly disabled.", false},
+	},
+	"AWS::EFS::FileSystem": {
+		{"Encrypted", "efs-unencrypted", "EFS file system encryption is explicitly disabled.", false},
+	},
+	"AWS::ElastiCache::ReplicationGroup": {
+		{"TransitEncryptionEnabled", "elasticache-transit-unencrypted", "ElastiCache replication group encryption in transit is explicitly disabled.", false},
+	},
+	"AWS::EC2::Volume": {
+		{"Encrypted", "ebs-unencrypted", "EBS volume encryption is explicitly disabled.", false},
+	},
+	"AWS::S3::Bucket": {
+		{"BlockPublicAcls", "s3-public-access-block", "Blocking public S3 ACLs is explicitly disabled.", false},
+		{"BlockPublicPolicy", "s3-public-access-block", "Blocking public S3 policies is explicitly disabled.", false},
+		{"IgnorePublicAcls", "s3-public-access-block", "Ignoring public S3 ACLs is explicitly disabled.", false},
+		{"RestrictPublicBuckets", "s3-public-access-block", "Restricting public S3 buckets is explicitly disabled.", false},
+	},
+}
+
+func analyzeCloudFormation(filename string, raw []byte, document int, result *Result) error {
+	if !bytes.Contains(raw, []byte(`"Resources"`)) || !bytes.Contains(raw, []byte("AWS::")) {
+		return nil
+	}
+	var template struct {
+		Resources map[string]struct {
+			Type       string
+			Properties map[string]json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &template); err != nil {
+		return fmt.Errorf("%q: invalid CloudFormation template", filename)
+	}
+	names := make([]string, 0, len(template.Resources))
+	for name := range template.Resources {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		resource := template.Resources[name]
+		properties := resource.Properties
+		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
+		if resource.Type == "AWS::EC2::Instance" {
+			var interfaces []struct {
+				PublicIP json.RawMessage `json:"AssociatePublicIpAddress"`
+			}
+			if json.Unmarshal(properties["NetworkInterfaces"], &interfaces) == nil {
+				for index, item := range interfaces {
+					if !bytes.Equal(bytes.TrimSpace(item.PublicIP), []byte("true")) {
+						continue
+					}
+					if recordCount(*result) >= maxResultRecords {
+						return fmt.Errorf("%q: CloudFormation findings exceed the record limit", filename)
+					}
+					result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+						Rule: "cloudformation-ec2-interface-public-ip", Path: filename, Document: document,
+						Pointer:  fmt.Sprintf("%sNetworkInterfaces/%d/AssociatePublicIpAddress", pointer, index),
+						Severity: "high", Message: "The EC2 instance requests a public IP address on a network interface.",
+					})
+				}
+			}
+		}
+		if resource.Type == "AWS::S3::Bucket" {
+			var versioning struct{ Status string }
+			if json.Unmarshal(properties["VersioningConfiguration"], &versioning) == nil && versioning.Status == "Suspended" {
+				if recordCount(*result) >= maxResultRecords {
+					return fmt.Errorf("%q: CloudFormation findings exceed the record limit", filename)
+				}
+				result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+					Rule: "cloudformation-s3-versioning-suspended", Path: filename, Pointer: pointer + "VersioningConfiguration/Status",
+					Document: document, Severity: "medium", Message: "S3 bucket versioning is explicitly suspended.",
+				})
+			}
+			properties = nil
+			// An intrinsic can supply the whole object. Only literal flags are checked.
+			_ = json.Unmarshal(resource.Properties["PublicAccessBlockConfiguration"], &properties)
+			pointer += "PublicAccessBlockConfiguration/"
+		}
+		for _, rule := range cloudFormationRules[resource.Type] {
+			if rule.id == "rds-cluster-storage-unencrypted" && (properties["SnapshotIdentifier"] != nil || properties["SourceDBClusterIdentifier"] != nil || properties["ReplicationSourceIdentifier"] != nil) {
+				continue
+			}
+			var value *bool
+			if json.Unmarshal(properties[rule.property], &value) != nil || value == nil || *value != rule.unsafe {
+				continue
+			}
+			if recordCount(*result) >= maxResultRecords {
+				return fmt.Errorf("%q: CloudFormation findings exceed the record limit", filename)
+			}
+			result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+				Rule: "cloudformation-" + rule.id, Path: filename, Pointer: pointer + rule.property,
+				Document: document, Severity: "high", Message: rule.message,
+			})
+		}
+	}
+	return nil
+}

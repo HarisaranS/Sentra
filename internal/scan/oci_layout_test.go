@@ -1,0 +1,173 @@
+package scan
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	put := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blob := func(mediaType string, data []byte) descriptor {
+		t.Helper()
+		digest := fmt.Sprintf("%x", sha256.Sum256(data))
+		put(filepath.Join("blobs", "sha256", digest), data)
+		return descriptor{MediaType: mediaType, Digest: "sha256:" + digest, Size: int64(len(data))}
+	}
+	encode := func(value any) []byte {
+		t.Helper()
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	for name, contents := range map[string]string{
+		"etc/os-release":      "ID=debian\nVERSION_ID=12\n",
+		"var/lib/dpkg/status": "Package: example\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.2-3\n",
+	} {
+		if err := writer.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(contents))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write([]byte(contents)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	compressor, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer compressor.Close()
+	compressed := compressor.EncodeAll(buffer.Bytes(), nil)
+	layer := blob(ociLayer+"+zstd", compressed)
+	config := blob(ociConfig, []byte(`{"architecture":"amd64","os":"linux"}`))
+	manifest := blob(ociManifest, encode(map[string]any{"schemaVersion": 2, "config": config, "layers": []descriptor{layer}}))
+	manifest.Annotations = map[string]string{"org.opencontainers.image.ref.name": "example"}
+	put("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`))
+	put("index.json", encode(map[string]any{"schemaVersion": 2, "manifests": []descriptor{manifest}}))
+	result, err := Image(ctx, dir, "example")
+	if err != nil || result.ImageManifest != manifest.Digest || len(result.Packages) != 1 || result.Packages[0].Ecosystem != "deb:debian:12" {
+		t.Fatalf("unexpected OCI scan: %+v, %v", result, err)
+	}
+	manifest.Platform = &ociPlatform{OS: "linux", Architecture: "amd64"}
+	otherConfig := blob(ociConfig, []byte(`{"architecture":"arm64","os":"linux","variant":"v8"}`))
+	other := blob(ociManifest, encode(map[string]any{"schemaVersion": 2, "config": otherConfig, "layers": []descriptor{layer}}))
+	other.Platform = &ociPlatform{OS: "linux", Architecture: "arm64", Variant: "v8"}
+	indexData := encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{manifest, other}})
+	nested := blob(ociIndex, indexData)
+	nested.Annotations = manifest.Annotations
+	put("index.json", encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{nested}}))
+	if _, err := Image(ctx, dir, "example"); err == nil || !strings.Contains(err.Error(), "multiple OCI images") {
+		t.Fatalf("expected an ambiguous nested index, got %v", err)
+	}
+	result, err = ImagePlatform(ctx, dir, "example", "linux/arm64/v8")
+	if err != nil || result.ImageManifest != other.Digest {
+		t.Fatalf("expected the arm64 image, got %q, %v", result.ImageManifest, err)
+	}
+	if _, err := ImagePlatform(ctx, dir, "example", "linux/riscv64"); err == nil {
+		t.Fatal("expected rejection of an unavailable platform")
+	}
+	indexPath := filepath.Join("blobs", "sha256", strings.TrimPrefix(nested.Digest, "sha256:"))
+	indexData[0] ^= 1
+	put(indexPath, indexData)
+	if _, err := ImagePlatform(ctx, dir, "example", "linux/arm64/v8"); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected rejection of tampered index, got %v", err)
+	}
+	indexData[0] ^= 1
+	put(indexPath, indexData)
+	compressed[len(compressed)-1] ^= 1
+	put(filepath.Join("blobs", "sha256", strings.TrimPrefix(layer.Digest, "sha256:")), compressed)
+	if _, err := ImagePlatform(ctx, dir, "example", "linux/amd64"); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
+		t.Fatalf("expected a digest failure for corrupted OCI data: %v", err)
+	}
+}
+
+func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
+	layer := func(files map[string][]byte) *bytes.Reader {
+		t.Helper()
+		var raw bytes.Buffer
+		archive := tar.NewWriter(&raw)
+		for name, data := range files {
+			if err := archive.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(data))}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := archive.Write(data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := archive.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return bytes.NewReader(raw.Bytes())
+	}
+	var jar bytes.Buffer
+	archive := zip.NewWriter(&jar)
+	props, err := archive.Create("META-INF/maven/example/demo/pom.properties")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := props.Write([]byte("groupId=example\nartifactId=demo\nversion=1.2.3\n")); err != nil {
+		t.Fatal(err)
+	}
+	source, err := archive.Create("source.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Write([]byte("// SPDX-License-Identifier: MIT\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "demo.jar"), jar.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := RootFS(context.Background(), dir)
+	if err != nil || len(root.Packages) != 1 || len(root.Licenses) != 1 {
+		t.Fatalf("unexpected root filesystem archive inventory: %+v, %v", root, err)
+	}
+	ctx := context.Background()
+	files := make(map[string]imageFile)
+	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
+	if err := applyLayer(ctx, layer(map[string][]byte{"app/demo.jar": jar.Bytes()}), files, &budget); err != nil {
+		t.Fatal(err)
+	}
+	result, err := imageResult(ctx, files)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
+		len(result.Licenses) != 1 || result.Licenses[0].Expression != "MIT" {
+		t.Fatalf("unexpected image inventory: %+v, %v", result, err)
+	}
+	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil}), files, &budget); err != nil {
+		t.Fatal(err)
+	}
+	result, err = imageResult(ctx, files)
+	if err != nil || len(result.Packages)+len(result.Licenses) != 0 {
+		t.Fatalf("whiteout did not remove inventory: %+v, %v", result, err)
+	}
+}

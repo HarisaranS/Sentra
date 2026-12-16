@@ -1,0 +1,206 @@
+package scan
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"strings"
+)
+
+const (
+	maxNestedArchiveBytes = 32 << 20
+	maxZIPScanEntries     = 50_000
+	maxZIPExpandedBytes   = 256 << 20
+)
+
+type nestedArchiveBudget struct {
+	entries  int
+	expanded uint64
+}
+
+// Archive scans supported package and archive formats without extracting them.
+func Archive(ctx context.Context, filename string) (Result, error) {
+	lower := strings.ToLower(filename)
+	switch {
+	case strings.HasSuffix(lower, ".squashfs"):
+		return VMDisk(ctx, filename, "/usr/sbin/debugfs")
+	case strings.HasSuffix(lower, ".egg"):
+		return scanPythonEgg(ctx, filename)
+	case strings.HasSuffix(lower, ".conda"):
+		return scanCondaArchive(ctx, filename)
+	case strings.HasSuffix(lower, ".cpio"), strings.HasSuffix(lower, ".cpio.gz"), strings.HasSuffix(lower, ".cpio.zst"), strings.HasSuffix(lower, ".cpio.xz"), strings.HasSuffix(lower, ".cpio.lzma"), strings.HasSuffix(lower, ".cpio.bz2"):
+		return scanCPIOArchive(ctx, filename)
+	case strings.HasSuffix(lower, ".rpm"):
+		return RPMArtifact(ctx, filename)
+	case strings.HasSuffix(lower, ".ipk"):
+		return scanIPKArchive(ctx, filename)
+	case strings.HasSuffix(lower, ".apk"):
+		return scanAPKArchive(ctx, filename)
+	case strings.HasSuffix(lower, ".gem"):
+		return scanGemArchive(ctx, filename)
+	case strings.HasSuffix(lower, ".deb"), strings.HasSuffix(lower, ".udeb"), strings.HasSuffix(lower, ".ddeb"):
+		return scanBinaryPackageArchive(ctx, filename, "deb")
+	case strings.HasSuffix(lower, ".crate"), strings.HasSuffix(lower, ".tar"), strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"), strings.HasSuffix(lower, ".tar.bz2"), strings.HasSuffix(lower, ".tbz2"), strings.HasSuffix(lower, ".tar.xz"), strings.HasSuffix(lower, ".tar.lzma"), strings.HasSuffix(lower, ".txz"), strings.HasSuffix(lower, ".tar.zst"), strings.HasSuffix(lower, ".tzst"):
+		return scanTarArchive(ctx, filename)
+	case strings.HasSuffix(lower, ".nupkg"), strings.HasSuffix(lower, ".snupkg"):
+		return scanNuGetArchive(ctx, filename)
+	default:
+		return scanArchive(ctx, filename, nil)
+	}
+}
+
+func scanArchive(ctx context.Context, filename string, observe func(string, []byte)) (Result, error) {
+	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
+	file, err := openRegular(filename)
+	if err != nil {
+		return Result{}, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 128<<20 {
+		return Result{}, errors.New("expected a regular ZIP archive of at most 128 MiB")
+	}
+	reader, err := zip.NewReader(file, info.Size())
+	if err != nil {
+		return Result{}, fmt.Errorf("invalid ZIP archive: %w", err)
+	}
+	entries, remaining := maxZIPScanEntries, uint64(maxZIPExpandedBytes)
+	if err := walkArchive(ctx, reader, "", 0, &entries, &remaining, &result, observe); err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
+
+func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth int, entryBudget *int, remaining *uint64, result *Result, observe func(string, []byte)) error {
+	*entryBudget -= len(reader.File)
+	if *entryBudget < 0 {
+		return errors.New("ZIP archive exceeds the entry limit")
+	}
+
+	seen := make(map[string]bool)
+	for _, entry := range reader.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := entry.Name
+		if !entry.Mode().IsRegular() {
+			continue
+		}
+		if name == "." || name == ".." || strings.HasPrefix(name, "../") || path.IsAbs(name) ||
+			path.Clean(name) != name || strings.ContainsAny(name, "\\\x00") {
+			return errors.New("ZIP archive contains an invalid entry path")
+		}
+		if seen[name] {
+			return errors.New("ZIP archive contains duplicate regular entry paths")
+		}
+		seen[name] = true
+		if excludedPath(name) {
+			continue
+		}
+		location := prefix + name
+		limit := fileLimit(name)
+		nested := isNestedPackageArchive(name)
+		if nested {
+			limit = maxNestedArchiveBytes
+		}
+		if entry.UncompressedSize64 > uint64(limit) {
+			if nested {
+				result.SkippedLarge++
+				continue
+			}
+			if err := analyzeFile(ctx, location, nil, true, result); err != nil {
+				return err
+			}
+			continue
+		}
+		if entry.UncompressedSize64 > *remaining {
+			return errors.New("ZIP archive exceeds the expanded scan budget")
+		}
+		stream, err := entry.Open()
+		if err != nil {
+			return fmt.Errorf("%q: %w", name, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(stream, int64(entry.UncompressedSize64)+1))
+		stream.Close()
+		if err != nil || uint64(len(data)) != entry.UncompressedSize64 {
+			return fmt.Errorf("%q: invalid ZIP entry contents", name)
+		}
+		*remaining -= uint64(len(data))
+		if observe != nil {
+			observe(name, data)
+		}
+		if err := analyzeArchiveMember(ctx, name, location, data, nested, depth, entryBudget, remaining, result); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func analyzeArchiveMember(ctx context.Context, name, location string, data []byte, nested bool, depth int, entryBudget *int, remaining *uint64, result *Result) error {
+	if nested {
+		if depth >= 3 {
+			return fmt.Errorf("%q: nested package archive depth exceeds the limit", location)
+		}
+		child, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return fmt.Errorf("%q: invalid nested package archive: %w", location, err)
+		}
+		prefix := location + "!/"
+		var observe func(string, []byte)
+		var manifest nugetManifest
+		extension := strings.ToLower(path.Ext(name))
+		if extension == ".nupkg" || extension == ".snupkg" {
+			observe = manifest.observe
+		}
+		if err := walkArchive(ctx, child, prefix, depth+1, entryBudget, remaining, result, observe); err != nil {
+			return err
+		}
+		if observe != nil {
+			if err := manifest.appendTo(result, prefix); err != nil {
+				return fmt.Errorf("%q: %w", location, err)
+			}
+		}
+		return nil
+	}
+	if pkg, ok := mavenArchiveIdentity(name, data); ok {
+		pkg.Source = location
+		result.Packages = append(result.Packages, pkg)
+	}
+	return analyzeFile(ctx, location, data, false, result)
+}
+
+func isNestedPackageArchive(filename string) bool {
+	switch strings.ToLower(path.Ext(filename)) {
+	case ".jar", ".war", ".ear", ".whl", ".nupkg", ".snupkg":
+		return true
+	default:
+		return false
+	}
+}
+
+func mavenArchiveIdentity(filename string, data []byte) (Package, bool) {
+	parts := strings.Split(strings.TrimPrefix(filename, "WEB-INF/classes/"), "/")
+	if len(parts) != 5 || parts[0] != "META-INF" || parts[1] != "maven" || parts[4] != "pom.properties" ||
+		!mavenCoordinate.MatchString(parts[2]) || !mavenCoordinate.MatchString(parts[3]) || len(data) > 16384 {
+		return Package{}, false
+	}
+	fields := make(map[string]string)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		key = strings.TrimSpace(key)
+		if ok && (key == "groupId" || key == "artifactId" || key == "version") {
+			if _, duplicate := fields[key]; duplicate {
+				return Package{}, false
+			}
+			fields[key] = strings.TrimSpace(value)
+		}
+	}
+	if fields["groupId"] != parts[2] || fields["artifactId"] != parts[3] || !mavenVersion.MatchString(fields["version"]) {
+		return Package{}, false
+	}
+	return Package{Ecosystem: "maven", Name: parts[2] + ":" + parts[3], Version: fields["version"], Source: filename}, true
+}

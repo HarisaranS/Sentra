@@ -1,0 +1,374 @@
+package scan
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const maxSBOMBytes = 32 << 20
+
+// SBOM inventories versioned CycloneDX components or SPDX packages for advisory re-matching.
+func SBOM(filename string) (Result, error) {
+	raw, err := readLocal(filename, maxSBOMBytes)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		compressed, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return Result{}, errors.New("invalid gzip SBOM")
+		}
+		defer compressed.Close()
+		raw, err = io.ReadAll(io.LimitReader(compressed, maxSBOMBytes+1))
+		if err != nil || len(raw) > maxSBOMBytes {
+			return Result{}, errors.New("could not read gzip SBOM within decompression limit")
+		}
+	}
+	body := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
+	var components []bomComponent
+	switch {
+	case len(body) > 0 && body[0] == '{':
+		components, err = jsonSBOMComponents(body)
+	case len(body) > 0 && body[0] == '<':
+		components, err = xmlSBOMComponents(body)
+	default:
+		components, err = spdxTagComponents(body)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
+	seen := make(map[struct {
+		packageVersion
+		architecture, module string
+	}]bool)
+	pending := components
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		pending = append(pending, current.Components...)
+		pkg, ok := current.identity()
+		if !ok {
+			result.SkippedComponents++
+			continue
+		}
+		key := struct {
+			packageVersion
+			architecture, module string
+		}{packageVersion{pkg.Ecosystem, pkg.Name, pkg.Version}, pkg.Architecture, pkg.RPMModule}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		pkg.Source = filepath.Base(filename)
+		result.Packages = append(result.Packages, pkg)
+	}
+	return result, nil
+}
+
+func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
+	var document struct {
+		Format      string         `json:"bomFormat"`
+		Version     string         `json:"specVersion"`
+		Components  []bomComponent `json:"components"`
+		SPDXVersion string         `json:"spdxVersion"`
+		Packages    []struct {
+			Refs []struct {
+				Category string `json:"referenceCategory"`
+				Type     string `json:"referenceType"`
+				Locator  string `json:"referenceLocator"`
+			} `json:"externalRefs"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return nil, errors.New("invalid SBOM JSON")
+	}
+	switch {
+	case document.Format == "CycloneDX" && document.SPDXVersion == "":
+		switch document.Version {
+		case "1.4", "1.5", "1.6", "1.7":
+		default:
+			return nil, errors.New("unsupported CycloneDX specification version")
+		}
+	case document.Format == "" && (document.SPDXVersion == "SPDX-2.2" || document.SPDXVersion == "SPDX-2.3"):
+		document.Components = make([]bomComponent, 0, len(document.Packages))
+		for _, pkg := range document.Packages {
+			var identity spdxPackageIdentity
+			for _, ref := range pkg.Refs {
+				if ref.Category == "PACKAGE-MANAGER" && ref.Type == "purl" {
+					identity.add(ref.Locator)
+				}
+			}
+			document.Components = append(document.Components, identity.component())
+		}
+	default:
+		return nil, errors.New("expected CycloneDX or SPDX 2.2/2.3 SBOM")
+	}
+	return document.Components, nil
+}
+
+type spdxPackageIdentity struct {
+	purl       string
+	pkg        Package
+	conflicted bool
+}
+
+func (identity *spdxPackageIdentity) add(locator string) {
+	if identity.conflicted {
+		return
+	}
+	candidate, ok := packageURLIdentity(locator)
+	if !ok {
+		return
+	}
+	if identity.purl != "" && identity.pkg != candidate {
+		identity.conflicted = true
+		return
+	}
+	identity.purl, identity.pkg = locator, candidate
+}
+
+func (identity spdxPackageIdentity) component() bomComponent {
+	if identity.conflicted {
+		return bomComponent{}
+	}
+	return bomComponent{PURL: identity.purl}
+}
+
+func spdxTagComponents(raw []byte) ([]bomComponent, error) {
+	var components []bomComponent
+	var identity spdxPackageIdentity
+	var versionSeen, inPackage, inText bool
+	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if inText {
+			inText = !bytes.HasSuffix(line, []byte("</text>"))
+			continue
+		}
+		if len(line) == 0 || line[0] == '#' {
+			continue
+		}
+		tag, value, ok := bytes.Cut(line, []byte{':'})
+		if !ok {
+			return nil, errors.New("invalid SPDX tag-value line")
+		}
+		value = bytes.TrimSpace(value)
+		if !versionSeen {
+			if string(tag) != "SPDXVersion" || string(value) != "SPDX-2.2" && string(value) != "SPDX-2.3" {
+				return nil, errors.New("expected SPDX 2.2 or 2.3 tag-value document header")
+			}
+			versionSeen = true
+			continue
+		}
+		if bytes.HasPrefix(value, []byte("<text>")) {
+			inText = !bytes.HasSuffix(value, []byte("</text>"))
+			continue
+		}
+		switch string(tag) {
+		case "SPDXVersion":
+			return nil, errors.New("unexpected duplicate SPDX version")
+		case "PackageName", "FileName", "SnippetSPDXID", "LicenseID":
+			if inPackage {
+				if len(components) >= maxResultRecords {
+					return nil, errors.New("SPDX tag-value exceeds the package record limit")
+				}
+				components = append(components, identity.component())
+			}
+			identity = spdxPackageIdentity{}
+			inPackage = string(tag) == "PackageName"
+		case "ExternalRef":
+			if inPackage {
+				fields := bytes.Fields(value)
+				if len(fields) == 3 && string(fields[0]) == "PACKAGE-MANAGER" && string(fields[1]) == "purl" {
+					identity.add(string(fields[2]))
+				}
+			}
+		}
+	}
+	if !versionSeen || inText {
+		return nil, errors.New("incomplete SPDX tag-value document")
+	}
+	if inPackage {
+		if len(components) >= maxResultRecords {
+			return nil, errors.New("SPDX tag-value exceeds the package record limit")
+		}
+		components = append(components, identity.component())
+	}
+	return components, nil
+}
+
+type bomComponent struct {
+	Name       string         `json:"name"`
+	Group      string         `json:"group"`
+	Version    string         `json:"version"`
+	PURL       string         `json:"purl"`
+	Components []bomComponent `json:"components"`
+	Properties []bomProperty  `json:"properties"`
+}
+
+type bomProperty struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func (component bomComponent) identity() (Package, bool) {
+	pkg, ok := component.baseIdentity()
+	if !ok || !isRPMEcosystem(pkg.Ecosystem) {
+		return pkg, ok
+	}
+	for _, property := range component.Properties {
+		if property.Name != "sentra:package:rpm_module" {
+			continue
+		}
+		if _, valid := rpmModuleStream(property.Value); !valid || (pkg.RPMModule != "" && pkg.RPMModule != property.Value) {
+			return Package{}, false
+		}
+		pkg.RPMModule = property.Value
+	}
+	return pkg, true
+}
+
+func (component bomComponent) baseIdentity() (Package, bool) {
+	for _, property := range component.Properties {
+		if property.Name != "sentra:package:ecosystem" || property.Value == "" {
+			continue
+		}
+		kind, _, _ := strings.Cut(property.Value, ":")
+		if kind == "oci" || kind == "oci-release" || kind == "oci-tag" {
+			pkg, ok := packageURLIdentity(component.PURL)
+			return pkg, ok && pkg.Ecosystem == property.Value && pkg.Name == component.Name && pkg.Version == component.Version
+		}
+		if kind == "rpm" || kind == "apk" || kind == "deb" {
+			if pkg, ok := packageURLIdentity(component.PURL); ok && pkg.Ecosystem == property.Value && pkg.Name == component.Name && pkg.Version == component.Version {
+				return pkg, true
+			}
+		}
+		name := component.Name
+		if property.Value == "npm" && strings.HasPrefix(component.Group, "@") {
+			name = component.Group + "/" + name
+		}
+		return Package{Ecosystem: property.Value, Name: name, Version: component.Version}, component.Name != "" && component.Version != ""
+	}
+	return packageURLIdentity(component.PURL)
+}
+
+func packageURLIdentity(value string) (Package, bool) {
+	if strings.HasPrefix(value, "pkg:oci/") {
+		if pkg, ok := exactOCIPackageURL(value); ok {
+			return pkg, true
+		}
+		if pkg, ok := ociReleasePackageURL(value); ok {
+			return pkg, true
+		}
+		return ociTagPackageURL(value)
+	}
+	purl, ok := strings.CutPrefix(value, "pkg:")
+	if !ok {
+		return Package{}, false
+	}
+	kind, purl, ok := strings.Cut(purl, "/")
+	if !ok {
+		return Package{}, false
+	}
+	var ecosystem string
+	switch kind {
+	case "npm", "pypi", "nuget", "composer", "cargo", "gem", "maven", "rpm", "pub", "apk", "deb":
+		ecosystem = kind
+	case "golang":
+		ecosystem = "go"
+	default:
+		return Package{}, false
+	}
+	switch kind {
+	case "composer":
+		ecosystem = "packagist"
+	case "cargo":
+		ecosystem = "crates.io"
+	case "gem":
+		ecosystem = "rubygems"
+	}
+	purl, _, _ = strings.Cut(purl, "#")
+	purl, qualifiers, _ := strings.Cut(purl, "?")
+	split := strings.LastIndex(purl, "@")
+	if split < 1 {
+		return Package{}, false
+	}
+	name, nameErr := url.PathUnescape(purl[:split])
+	version, versionErr := url.PathUnescape(purl[split+1:])
+	if nameErr != nil || versionErr != nil || name == "" || version == "" {
+		return Package{}, false
+	}
+	if ecosystem == "apk" || ecosystem == "deb" {
+		vendor, packageName, namespaced := strings.Cut(strings.ToLower(name), "/")
+		values, err := url.ParseQuery(qualifiers)
+		if err != nil || !namespaced || !rpmReleaseIdentity.MatchString(vendor) || !validDebIdentifier(packageName) {
+			return Package{}, false
+		}
+		release, versioned := strings.CutPrefix(values.Get("distro"), vendor+"-")
+		if versioned && rpmReleaseIdentity.MatchString(release) {
+			ecosystem += ":" + vendor + ":" + release
+		}
+		return Package{Ecosystem: ecosystem, Name: packageName, Version: version, Architecture: values.Get("arch")}, true
+	}
+	if ecosystem == "rpm" {
+		vendor, packageName, ok := strings.Cut(name, "/")
+		values, err := url.ParseQuery(qualifiers)
+		if err != nil || !ok || !rpmReleaseIdentity.MatchString(vendor) || !rpmIdentity.MatchString(packageName) {
+			return Package{}, false
+		}
+		release, versioned := strings.CutPrefix(values.Get("distro"), vendor+"-")
+		if vendor == "redhat" || vendor == "rhel" {
+			redHatRelease, rhelDistro := strings.CutPrefix(values.Get("distro"), "rhel-")
+			if rhelDistro && sourceRHELRelease.MatchString(redHatRelease) {
+				vendor, release, versioned = "rhel", redHatRelease, true
+			}
+		}
+		if versioned && rpmReleaseIdentity.MatchString(release) {
+			ecosystem += ":" + vendor + ":" + release
+		}
+		if epoch := values.Get("epoch"); epoch != "" {
+			number, err := strconv.ParseUint(epoch, 10, 32)
+			if err != nil {
+				return Package{}, false
+			}
+			if number != 0 {
+				version = strconv.FormatUint(number, 10) + ":" + version
+			}
+		}
+		return Package{Ecosystem: ecosystem, Name: packageName, Version: version, Architecture: values.Get("arch")}, true
+	}
+	if ecosystem == "pub" && !pubName.MatchString(name) {
+		return Package{}, false
+	}
+	if ecosystem == "pypi" {
+		if !pythonName.MatchString(name) {
+			return Package{}, false
+		}
+		name = normalizePythonName(name)
+	}
+	if ecosystem == "nuget" {
+		normalized, ok := canonicalNuGet(version)
+		if !ok || !nugetName.MatchString(name) {
+			return Package{}, false
+		}
+		version, name = normalized, strings.ToLower(name)
+	}
+	if ecosystem == "maven" {
+		group, artifact, ok := strings.Cut(name, "/")
+		if !ok || !mavenCoordinate.MatchString(group) || !mavenCoordinate.MatchString(artifact) {
+			return Package{}, false
+		}
+		name = group + ":" + artifact
+	}
+	if ecosystem == "go" {
+		version = strings.TrimPrefix(version, "v")
+	}
+	return Package{Ecosystem: ecosystem, Name: name, Version: version}, true
+}

@@ -1,0 +1,23 @@
+[Unit]
+Description=Sentra managed runtime agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=sentra-agent
+Group=sentra-agent
+ExecStart=/usr/local/bin/sentra agent --config /etc/sentra/agent.json
+Restart=on-failure
+RestartSec=10s
+StateDirectory=sentra-agent
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

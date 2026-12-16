@@ -1,0 +1,164 @@
+package scan
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/klauspost/compress/zstd"
+)
+
+func TestTarArchiveFormatsAndNestedJAR(t *testing.T) {
+	var jar bytes.Buffer
+	zipWriter := zip.NewWriter(&jar)
+	member, err := zipWriter.Create("META-INF/maven/example/demo/pom.properties")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(member, "groupId=example\nartifactId=demo\nversion=1.2.3\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err = zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var raw bytes.Buffer
+	writer := tar.NewWriter(&raw)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"./app/demo.jar", jar.Bytes()},
+		{"./sample_project-1.0.0/PKG-INFO", []byte("Name: sample-project\nVersion: 1.0.0\n\n")},
+		{"./etc/os-release", []byte("ID=debian\nVERSION_ID=12\n")},
+		{"./var/lib/dpkg/status", []byte("Package: fixture\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.0-1\n\n")},
+	} {
+		if err = writer.WriteHeader(&tar.Header{Name: entry.name, Mode: 0644, Size: int64(len(entry.data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = writer.Write(entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var gz bytes.Buffer
+	gzw := gzip.NewWriter(&gz)
+	if _, err = gzw.Write(raw.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err = gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zsw, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zsw.Close()
+	for name, data := range map[string][]byte{"root.tar": raw.Bytes(), "root.tgz": gz.Bytes(), "root.tar.zst": zsw.EncodeAll(raw.Bytes(), nil)} {
+		t.Run(name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(filename, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Archive(context.Background(), filename)
+			if err != nil || len(result.Packages) != 3 || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" || result.Packages[1].Name != "sample-project" || result.Packages[2].Ecosystem != "deb:debian:12" {
+				t.Fatalf("unexpected tar scan: %+v, %v", result.Packages, err)
+			}
+		})
+	}
+}
+
+func TestNuGetPackageArchive(t *testing.T) {
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	entry, err := writer.Create("Demo.Library.nuspec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.WriteString(entry, `<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>Demo.Library</id><version>1.2.3.0</version><license type="expression">MIT</license></metadata></package>`); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(t.TempDir(), "demo.nupkg")
+	if err = os.WriteFile(name, archive.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Archive(context.Background(), name)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "demo.library" || result.Packages[0].Version != "1.2.3" || result.Packages[0].License != "MIT" {
+		t.Fatalf("unexpected NuGet archive inventory: %+v, %v", result.Packages, err)
+	}
+	var bundle bytes.Buffer
+	outer := zip.NewWriter(&bundle)
+	member, err := outer.Create("packages/demo.nupkg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := member.Write(archive.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := outer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	name = filepath.Join(t.TempDir(), "bundle.zip")
+	if err := os.WriteFile(name, bundle.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Archive(context.Background(), name)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != "packages/demo.nupkg!/Demo.Library.nuspec" {
+		t.Fatalf("unexpected nested NuGet inventory: %+v, %v", result.Packages, err)
+	}
+}
+
+func TestTarArchiveRejectsUnsafePathsAndBadGzipTrailer(t *testing.T) {
+	makeTar := func(names ...string) []byte {
+		t.Helper()
+		var raw bytes.Buffer
+		writer := tar.NewWriter(&raw)
+		for _, name := range names {
+			if err := writer.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Write([]byte("x")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return raw.Bytes()
+	}
+	var gzipData bytes.Buffer
+	encoder := gzip.NewWriter(&gzipData)
+	if _, err := encoder.Write(makeTar("valid")); err != nil {
+		t.Fatal(err)
+	}
+	if err := encoder.Close(); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := gzipData.Bytes()
+	corrupt[len(corrupt)-8] ^= 1
+	for filename, data := range map[string][]byte{
+		"unsafe.tar":      makeTar("../outside"),
+		"duplicate.tar":   makeTar("same", "./same"),
+		"bad-trailer.tgz": corrupt,
+	} {
+		t.Run(filename, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), filename)
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Archive(context.Background(), path); err == nil {
+				t.Fatal("accepted malformed archive")
+			}
+		})
+	}
+}
