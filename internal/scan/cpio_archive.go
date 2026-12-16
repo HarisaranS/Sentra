@@ -55,7 +55,7 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	entries, remaining := 50000, uint64(maxTarExpanded)
 	paths := make(map[string]bool)
-	metadata := make(map[string][]byte)
+	var metadata osInventoryMetadata
 	for entries > 0 {
 		entries--
 		entry, err := readCPIOEntry(limited)
@@ -74,7 +74,7 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 					return Result{}, err
 				}
 			}
-			if err := addOSInventory(ctx, &result, func(name string) []byte { return metadata[name] }); err != nil {
+			if err := metadata.addTo(ctx, &result); err != nil {
 				return Result{}, err
 			}
 			return result, nil
@@ -122,7 +122,9 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 		}
 		remaining -= uint64(len(data))
 		if inventory {
-			metadata[name] = data
+			if err := metadata.store(name, data); err != nil {
+				return Result{}, err
+			}
 		}
 		if err := analyzeArchiveMember(ctx, name, name, data, nested, 0, &entries, &remaining, &result); err != nil {
 			return Result{}, err

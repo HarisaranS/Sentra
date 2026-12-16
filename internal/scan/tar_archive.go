@@ -65,7 +65,7 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 	entries, remaining := maxZIPScanEntries, uint64(maxTarExpanded)
 	seen := make(map[string]bool)
 	var cratePackage *Package
-	metadata := make(map[string][]byte)
+	var metadata osInventoryMetadata
 	for {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -133,7 +133,9 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 		}
 		remaining -= uint64(len(data))
 		if inventory {
-			metadata[name] = data
+			if err := metadata.store(name, data); err != nil {
+				return Result{}, err
+			}
 		}
 		if crate {
 			top, member, _ := strings.Cut(name, "/")
@@ -197,7 +199,7 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 			return Result{}, err
 		}
 	}
-	if err := addOSInventory(ctx, &result, func(name string) []byte { return metadata[name] }); err != nil {
+	if err := metadata.addTo(ctx, &result); err != nil {
 		return Result{}, err
 	}
 	if crate {

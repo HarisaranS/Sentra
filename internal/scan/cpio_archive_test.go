@@ -11,7 +11,7 @@ import (
 
 func TestCPIOInventoryAndIntegrity(t *testing.T) {
 	const metadata = "Name: bundled\nVersion: 3.2.1\n\n"
-	makeArchive := func(name string, valid bool) []byte {
+	makeArchive := func(name, content string, valid bool) []byte {
 		t.Helper()
 		var output bytes.Buffer
 		write := func(name, data string, mode int) {
@@ -28,21 +28,22 @@ func TestCPIOInventoryAndIntegrity(t *testing.T) {
 			output.WriteString(data)
 			output.Write(make([]byte, (4-output.Len()%4)%4))
 		}
-		write(name, metadata, 0100644)
+		write(name, content, 0100644)
 		write("TRAILER!!!", "", 0)
 		return output.Bytes()
 	}
 	for _, fixture := range []struct {
-		name, path string
-		valid, ok  bool
+		name, path, content string
+		valid, ok           bool
 	}{
-		{"ok", "bundled.egg-info/PKG-INFO", true, true},
-		{"corrupt", "bundled.egg-info/PKG-INFO", false, false},
-		{"traversal", "../bundled.egg-info/PKG-INFO", true, false},
+		{"ok", "bundled.egg-info/PKG-INFO", metadata, true, true},
+		{"corrupt", "bundled.egg-info/PKG-INFO", metadata, false, false},
+		{"traversal", "../bundled.egg-info/PKG-INFO", metadata, true, false},
+		{"distroless", "var/lib/dpkg/status.d/bundled", "Package: bundled\nVersion: 3.2.1\nArchitecture: amd64\n", true, true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "test.cpio")
-			if err := os.WriteFile(file, makeArchive(fixture.path, fixture.valid), 0600); err != nil {
+			if err := os.WriteFile(file, makeArchive(fixture.path, fixture.content, fixture.valid), 0600); err != nil {
 				t.Fatal(err)
 			}
 			result, err := Archive(context.Background(), file)

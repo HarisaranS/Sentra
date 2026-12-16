@@ -95,13 +95,22 @@ func scanArchive(ctx context.Context, filename string, observe func(string, []by
 		return Result{}, fmt.Errorf("invalid ZIP archive: %w", err)
 	}
 	entries, remaining := maxZIPScanEntries, uint64(maxZIPExpandedBytes)
-	if err := walkArchive(ctx, reader, "", 0, &entries, &remaining, &result, observe); err != nil {
+	var metadata *osInventoryMetadata
+	if observe == nil {
+		metadata = &osInventoryMetadata{}
+	}
+	if err := walkArchive(ctx, reader, "", 0, &entries, &remaining, &result, observe, metadata); err != nil {
 		return Result{}, err
+	}
+	if metadata != nil {
+		if err := metadata.addTo(ctx, &result); err != nil {
+			return Result{}, err
+		}
 	}
 	return result, nil
 }
 
-func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth int, entryBudget *int, remaining *uint64, result *Result, observe func(string, []byte)) error {
+func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth int, entryBudget *int, remaining *uint64, result *Result, observe func(string, []byte), metadata *osInventoryMetadata) error {
 	*entryBudget -= len(reader.File)
 	if *entryBudget < 0 {
 		return errors.New("ZIP archive exceeds the entry limit")
@@ -130,10 +139,16 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 		location := prefix + name
 		limit := fileLimit(name)
 		nested := isNestedPackageArchive(name)
+		inventory := metadata != nil && osInventoryPath(name)
 		if nested {
 			limit = maxNestedArchiveBytes
+		} else if inventory {
+			limit = osInventoryLimit(name)
 		}
 		if entry.UncompressedSize64 > uint64(limit) {
+			if inventory {
+				return fmt.Errorf("OS inventory metadata %q exceeds the size limit", name)
+			}
 			if nested {
 				result.SkippedLarge++
 				continue
@@ -156,6 +171,11 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 			return fmt.Errorf("%q: invalid ZIP entry contents", name)
 		}
 		*remaining -= uint64(len(data))
+		if inventory {
+			if err := metadata.store(name, data); err != nil {
+				return err
+			}
+		}
 		if observe != nil {
 			observe(name, data)
 		}
@@ -182,7 +202,7 @@ func analyzeArchiveMember(ctx context.Context, name, location string, data []byt
 		if extension == ".nupkg" || extension == ".snupkg" {
 			observe = manifest.observe
 		}
-		if err := walkArchive(ctx, child, prefix, depth+1, entryBudget, remaining, result, observe); err != nil {
+		if err := walkArchive(ctx, child, prefix, depth+1, entryBudget, remaining, result, observe, nil); err != nil {
 			return err
 		}
 		if observe != nil {

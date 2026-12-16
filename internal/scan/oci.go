@@ -170,7 +170,7 @@ func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	if err := config.scanSecrets(ctx, &result); err != nil {
+	if err := config.analyze(ctx, &result); err != nil {
 		return Result{}, err
 	}
 	result.ImageManifest = selected.Digest

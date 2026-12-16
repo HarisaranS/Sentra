@@ -46,8 +46,9 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	var buffer bytes.Buffer
 	writer := tar.NewWriter(&buffer)
 	for name, contents := range map[string]string{
-		"etc/os-release":      "ID=debian\nVERSION_ID=12\n",
-		"var/lib/dpkg/status": "Package: example\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.2-3\n",
+		"etc/os-release":                        "ID=debian\nVERSION_ID=12\n",
+		"var/lib/dpkg/status.d/example":         "Package: example\nArchitecture: amd64\nVersion: 1.2-3\n",
+		"var/lib/dpkg/status.d/example.md5sums": "fixture-only checksum metadata\n",
 	} {
 		if err := writer.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(contents))}); err != nil {
 			t.Fatal(err)
@@ -72,7 +73,8 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	put("oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`))
 	put("index.json", encode(map[string]any{"schemaVersion": 2, "manifests": []descriptor{manifest}}))
 	result, err := Image(ctx, dir, "example")
-	if err != nil || result.ImageManifest != manifest.Digest || len(result.Packages) != 1 || result.Packages[0].Ecosystem != "deb:debian:12" {
+	if err != nil || result.ImageManifest != manifest.Digest || len(result.Packages) != 1 || result.Packages[0].Ecosystem != "deb:debian:12" ||
+		result.Packages[0].Source != "var/lib/dpkg/status.d/example" {
 		t.Fatalf("unexpected OCI scan: %+v, %v", result, err)
 	}
 	if len(result.Findings) != 1 || result.Findings[0].Path != "image-config.json#/config/Env/0" {
@@ -228,15 +230,18 @@ func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
 	ctx := context.Background()
 	files := make(map[string]imageFile)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
-	if err := applyLayer(ctx, layer(map[string][]byte{"app/demo.jar": jar.Bytes()}), files, &budget); err != nil {
+	if err := applyLayer(ctx, layer(map[string][]byte{
+		"app/demo.jar":                  jar.Bytes(),
+		"var/lib/dpkg/status.d/example": []byte("Package: example\nArchitecture: amd64\nVersion: 1.2-3\n"),
+	}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err := imageResult(ctx, files)
-	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
+	if err != nil || len(result.Packages) != 2 || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
 		len(result.Licenses) != 1 || result.Licenses[0].Expression != "MIT" {
 		t.Fatalf("unexpected image inventory: %+v, %v", result, err)
 	}
-	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil}), files, &budget); err != nil {
+	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil, "var/lib/dpkg/status.d/.wh.example": nil}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err = imageResult(ctx, files)

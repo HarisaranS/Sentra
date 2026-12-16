@@ -36,20 +36,37 @@ type savedImage struct {
 type imageConfig struct {
 	ociPlatform
 	Config struct {
-		Env []string `json:"Env"`
+		User        string   `json:"User"`
+		Env         []string `json:"Env"`
+		Entrypoint  []string `json:"Entrypoint"`
+		Cmd         []string `json:"Cmd"`
+		Healthcheck struct {
+			Test []string `json:"Test"`
+		} `json:"Healthcheck"`
 	} `json:"config"`
 	History []struct {
 		CreatedBy string `json:"created_by"`
 	} `json:"history"`
 }
 
-func (config imageConfig) scanSecrets(ctx context.Context, result *Result) error {
-	for index, entry := range config.Config.Env {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := findSecrets(ctx, []byte(entry), fmt.Sprintf("image-config.json#/config/Env/%d", index), result); err != nil {
-			return err
+func (config imageConfig) analyze(ctx context.Context, result *Result) error {
+	for _, field := range []struct {
+		name   string
+		values []string
+	}{
+		{"Env", config.Config.Env},
+		{"Entrypoint", config.Config.Entrypoint},
+		{"Cmd", config.Config.Cmd},
+		{"Healthcheck/Test", config.Config.Healthcheck.Test},
+	} {
+		for index, value := range field.values {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			source := fmt.Sprintf("image-config.json#/config/%s/%d", field.name, index)
+			if err := findSecrets(ctx, []byte(value), source, result); err != nil {
+				return err
+			}
 		}
 	}
 	for index, entry := range config.History {
@@ -59,6 +76,13 @@ func (config imageConfig) scanSecrets(ctx context.Context, result *Result) error
 		if err := findSecrets(ctx, []byte(entry.CreatedBy), fmt.Sprintf("image-config.json#/history/%d/created_by", index), result); err != nil {
 			return err
 		}
+	}
+	user, _, _ := strings.Cut(config.Config.User, ":")
+	if (config.OS == "" || config.OS == "linux") && (user == "root" || user == "0") {
+		result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+			Rule: "image-config-root-user", Path: "image-config.json", Pointer: "/config/User",
+			Severity: "medium", Message: "The image explicitly configures root as its default runtime user.",
+		})
 	}
 	if recordCount(*result) > maxResultRecords {
 		return errors.New("image scan results exceed the record limit")
@@ -255,7 +279,7 @@ func scanImageTar(ctx context.Context, file *os.File, size int64, ref, platform 
 	if err != nil {
 		return Result{}, err
 	}
-	if err := config.scanSecrets(ctx, &result); err != nil {
+	if err := config.analyze(ctx, &result); err != nil {
 		return Result{}, err
 	}
 	return result, nil
@@ -302,6 +326,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 	replaced := make(map[string]bool)
 	seen := make(map[string]bool)
 	var records int
+	var debFragmentBytes int64
 	for count := 0; ; count++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -352,6 +377,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		}
 		limit := fileLimit(name)
 		nested := isNestedPackageArchive(name)
+		fragment := isDebStatusFragment(name)
 		if nested {
 			limit = maxNestedArchiveBytes
 		} else if osInventoryPath(name) {
@@ -364,6 +390,12 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 				item.err = fmt.Errorf("image inventory metadata %q exceeds the size limit", name)
 			}
 		} else {
+			if fragment {
+				debFragmentBytes += header.Size
+				if debFragmentBytes > maxLockBytes {
+					return errors.New("image layer Debian status fragments exceed the size limit")
+				}
+			}
 			data, err := io.ReadAll(archive)
 			if err != nil {
 				return err
@@ -406,8 +438,15 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		files[name] = item
 	}
 	records = 0
-	for _, item := range files {
+	debFragmentBytes = 0
+	for name, item := range files {
 		records += recordCount(item.scan)
+		if isDebStatusFragment(name) {
+			debFragmentBytes += int64(len(item.data))
+		}
+	}
+	if debFragmentBytes > maxLockBytes {
+		return errors.New("image Debian status fragments exceed the size limit")
 	}
 	if records > maxResultRecords {
 		return errors.New("image scan results exceed the record limit")
@@ -459,7 +498,7 @@ func imageResult(ctx context.Context, files map[string]imageFile) (Result, error
 		result.Licenses = append(result.Licenses, item.scan.Licenses...)
 		result.SkippedLarge += item.scan.SkippedLarge
 	}
-	if err := addOSInventory(ctx, &result, func(name string) []byte { return files[name].data }); err != nil {
+	if err := addOSInventory(ctx, &result, func(name string) []byte { return files[name].data }, names...); err != nil {
 		return Result{}, err
 	}
 	return result, nil

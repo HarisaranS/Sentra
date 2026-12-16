@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -167,12 +169,17 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		}
 		data[name] = raw
 	}
+	if data[dpkgStatus] == nil {
+		if err := readVMDebStatusFragments(ctx, kind, executable, erofs, file, data); err != nil {
+			return nil, err
+		}
+	}
 	return vmInventory(ctx, data)
 }
 
 func vmInventory(ctx context.Context, data map[string][]byte) ([]Package, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
-	if err := addOSInventory(ctx, &result, func(name string) []byte { return data[name] }); err != nil {
+	if err := addOSInventory(ctx, &result, func(name string) []byte { return data[name] }, slices.Sorted(maps.Keys(data))...); err != nil {
 		return nil, err
 	}
 	return result.Packages, nil

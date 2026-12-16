@@ -162,7 +162,7 @@ func TestDockerConfigSecretScanning(t *testing.T) {
 	root := t.TempDir()
 	image := testFile(t, root, "metadata.tar", testTar(t,
 		tarMember{"manifest.json", []byte(`[{"RepoTags":["fixture:current"],"Config":"active.json","Layers":[]},{"RepoTags":["fixture:other"],"Config":"other.json","Layers":[]}]`)},
-		tarMember{"active.json", []byte(`{"Config":{"Env":["TOKEN=CI_BLOCK_DEMO","PATH=/bin"]},"history":[{"created_by":"RUN printf CI_BLOCK_BUILD"}]}`)},
+		tarMember{"active.json", []byte(`{"Config":{"Env":["TOKEN=CI_BLOCK_DEMO","PATH=/bin"],"Entrypoint":["entry","CI_BLOCK_ENTRY"],"Cmd":["CI_BLOCK_COMMAND"],"Healthcheck":{"Test":["CMD-SHELL","CI_BLOCK_PROBE"]},"User":"0:1000"},"history":[{"created_by":"RUN printf CI_BLOCK_BUILD"}]}`)},
 		tarMember{"other.json", []byte(`{"Config":{"Env":["TOKEN=CI_BLOCK_OTHER"]}}`)},
 	))
 	rules := testFile(t, root, "secret-rules.json", []byte(`{"rules":[{"id":"ci-fixture","pattern":"CI_BLOCK_[A-Z]+","path_pattern":"^image-config[.]json#"}]}`))
@@ -175,10 +175,26 @@ func TestDockerConfigSecretScanning(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(stdout.String(), "CI_BLOCK_") || len(result.Findings) != 2 ||
+	if strings.Contains(stdout.String(), "CI_BLOCK_") || len(result.Findings) != 5 ||
 		result.Findings[0].Path != "image-config.json#/config/Env/0" ||
-		result.Findings[1].Path != "image-config.json#/history/0/created_by" {
+		result.Findings[1].Path != "image-config.json#/config/Entrypoint/1" ||
+		result.Findings[2].Path != "image-config.json#/config/Cmd/0" ||
+		result.Findings[3].Path != "image-config.json#/config/Healthcheck/Test/1" ||
+		result.Findings[4].Path != "image-config.json#/history/0/created_by" {
 		t.Fatalf("unexpected image metadata report: %+v", result.Findings)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	args = []string{"image", "--ref", "fixture:current", "--format", "json", "--fail-on-misconfig", image}
+	if code := run(context.Background(), args, &stdout, &stderr); code != 1 {
+		t.Fatalf("root-user gate returned %d, stderr %s", code, &stderr)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Misconfigurations) != 1 || result.Misconfigurations[0].Rule != "image-config-root-user" ||
+		result.Misconfigurations[0].Pointer != "/config/User" {
+		t.Fatalf("unexpected root-user finding: %+v", result.Misconfigurations)
 	}
 }
 

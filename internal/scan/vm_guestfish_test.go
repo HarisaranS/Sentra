@@ -25,6 +25,7 @@ func TestGuestfishInventoryUsesBoundedDownloads(t *testing.T) {
 			response.WriteString("false\n")
 		}
 	}
+	response.WriteString("false\n")
 	var commands bytes.Buffer
 	result, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response.String())), "xfs", directory)
 	if err != nil || len(result) != 1 || string(result[rpmLocations[0]+"/rpmdb.sqlite"]) != metadata ||
@@ -35,5 +36,42 @@ func TestGuestfishInventoryUsesBoundedDownloads(t *testing.T) {
 	_, err = guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(fmt.Sprintf("true\n%d\n", maxSourceBytes+1))), "xfs", directory)
 	if err == nil || strings.Contains(commands.String(), "download-offset") {
 		t.Fatalf("requested an oversized file: %q, %v", commands.String(), err)
+	}
+}
+
+func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
+	for _, fixture := range []struct{ kind, root string }{{"xfs", ""}, {"btrfs", "/root"}} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			dir := t.TempDir()
+			const name = dpkgStatusDirectory + "/fixture"
+			const control = "Package: fixture\nArchitecture: amd64\nVersion: 2.1-1\n"
+			for file, content := range map[string]string{
+				"metadata":     control,
+				"status-names": "fixture.md5sums\x00fixture\x00bad\nname\x00",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			absent := strings.Repeat("false\n", len(inventoryPaths()))
+			response := absent
+			if fixture.root != "" {
+				response += "false\n" + absent
+			}
+			response += fmt.Sprintf("true\nsentra-status-list-complete\ntrue\n%d\nsentra-download-complete\n", len(control))
+			var commands bytes.Buffer
+			data, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response)), fixture.kind, dir)
+			if err != nil || len(data) != 1 || string(data[name]) != control {
+				t.Fatalf("unexpected status fragments: %+v, %v", data, err)
+			}
+			if !strings.Contains(commands.String(), "is-file "+fixture.root+"/"+name+" followsymlinks:false") ||
+				strings.Contains(commands.String(), "fixture.md5sums") || strings.Contains(commands.String(), "bad\nname") {
+				t.Fatalf("unexpected guestfish commands: %s", &commands)
+			}
+			packages, err := vmInventory(context.Background(), data)
+			if err != nil || len(packages) != 1 || packages[0].Source != name {
+				t.Fatalf("unexpected distroless inventory: %+v, %v", packages, err)
+			}
+		})
 	}
 }

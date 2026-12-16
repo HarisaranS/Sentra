@@ -84,7 +84,7 @@ func Infrastructure(ctx context.Context, root string) (Result, error) {
 }
 
 func walkDirectory(ctx context.Context, root string, inventoryOS, configurationOnly bool) (Result, error) {
-	var osMetadata = make(map[string][]byte)
+	var osMetadata osInventoryMetadata
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	info, err := os.Stat(root)
@@ -136,7 +136,9 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			if oversized {
 				return fmt.Errorf("OS inventory metadata %q exceeds the size limit", relative)
 			}
-			osMetadata[relative] = data
+			if err := osMetadata.store(relative, data); err != nil {
+				return err
+			}
 		}
 		if configurationOnly {
 			if oversized {
@@ -157,7 +159,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		return Result{}, err
 	}
 	if inventoryOS {
-		if err := addOSInventory(ctx, &result, func(name string) []byte { return osMetadata[name] }); err != nil {
+		if err := osMetadata.addTo(ctx, &result); err != nil {
 			return Result{}, err
 		}
 	}

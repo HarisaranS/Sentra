@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"net/textproto"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -21,7 +24,7 @@ func osInventoryPath(name string) bool {
 	case dpkgStatus, apkInstalled, opkgStatus, etcRelease, osRelease:
 		return true
 	default:
-		return rpmMetadataPath(name)
+		return rpmMetadataPath(name) || isDebStatusFragment(name)
 	}
 }
 
@@ -46,7 +49,30 @@ func inventoryPaths() []string {
 	return paths
 }
 
-func addOSInventory(ctx context.Context, result *Result, metadata func(string) []byte) error {
+type osInventoryMetadata struct {
+	files            map[string][]byte
+	debFragmentBytes int
+}
+
+func (m *osInventoryMetadata) store(name string, data []byte) error {
+	if isDebStatusFragment(name) {
+		m.debFragmentBytes += len(data)
+		if m.debFragmentBytes > maxLockBytes {
+			return errors.New("Debian status fragments exceed the OS inventory size limit")
+		}
+	}
+	if m.files == nil {
+		m.files = make(map[string][]byte)
+	}
+	m.files[name] = data
+	return nil
+}
+
+func (m *osInventoryMetadata) addTo(ctx context.Context, result *Result) error {
+	return addOSInventory(ctx, result, func(name string) []byte { return m.files[name] }, slices.Sorted(maps.Keys(m.files))...)
+}
+
+func addOSInventory(ctx context.Context, result *Result, metadata func(string) []byte, paths ...string) error {
 	release := metadata(etcRelease)
 	if release == nil {
 		release = metadata(osRelease)
@@ -75,6 +101,30 @@ func addOSInventory(ctx context.Context, result *Result, metadata func(string) [
 	result.Packages = append(result.Packages, apks...)
 	result.Packages = append(result.Packages, opkgs...)
 	result.Packages = append(result.Packages, rpms...)
+	if metadata(dpkgStatus) == nil {
+		ecosystem := debEcosystem(distro, version)
+		for _, name := range paths {
+			if !isDebStatusFragment(name) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			pkg, err := parseBinaryPackageControl(metadata(name), ecosystem)
+			if err != nil {
+				return fmt.Errorf("Debian status fragment %q: %w", name, err)
+			}
+			base := path.Base(name)
+			if base != pkg.Name && base != pkg.Name+":"+pkg.Architecture {
+				return fmt.Errorf("Debian status fragment %q does not match its package", name)
+			}
+			if recordCount(*result) >= maxResultRecords {
+				return errors.New("OS inventory exceeds the scan record limit")
+			}
+			pkg.Source = name
+			result.Packages = append(result.Packages, pkg)
+		}
+	}
 	return nil
 }
 

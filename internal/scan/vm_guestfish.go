@@ -101,6 +101,50 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 		}
 		return lines.Text(), nil
 	}
+	read := func(root, name, options string) ([]byte, error) {
+		remote := root + "/" + name
+		exists, err := query("is-file " + remote + options)
+		if err != nil {
+			return nil, err
+		}
+		if exists == "false" {
+			return nil, nil
+		}
+		if exists != "true" {
+			return nil, errors.New("unexpected guestfish file status")
+		}
+		rawSize, err := query("filesize " + remote)
+		if err != nil {
+			return nil, err
+		}
+		size, err := strconv.ParseInt(rawSize, 10, 64)
+		if err != nil || size < 0 || size > osInventoryLimit(name) {
+			return nil, fmt.Errorf("invalid or oversized VM metadata %q", name)
+		}
+		if size == 0 {
+			return []byte{}, nil
+		}
+		local := filepath.Join(directory, "metadata")
+		completion, err := query(fmt.Sprintf("download-offset %s %s 0 %d\necho sentra-download-complete", remote, local, size))
+		if err != nil {
+			return nil, err
+		}
+		if completion != "sentra-download-complete" {
+			return nil, errors.New("unexpected guestfish download response")
+		}
+		data, err := readLocal(local, size)
+		if err != nil {
+			return nil, err
+		}
+		if err = os.Remove(local); err != nil {
+			return nil, err
+		}
+		if int64(len(data)) != size {
+			return nil, fmt.Errorf("incomplete VM metadata %q", name)
+		}
+
+		return data, nil
+	}
 	roots := []string{""}
 	if kind == "btrfs" {
 		roots = append(roots, "/root", "/@")
@@ -108,48 +152,68 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 	for _, root := range roots {
 		result := make(map[string][]byte)
 		for _, name := range inventoryPaths() {
-			remote := root + "/" + name
-			exists, err := query("is-file " + remote)
+			data, err := read(root, name, "")
 			if err != nil {
 				return nil, err
 			}
-			if exists == "false" {
-				continue
+			if data != nil {
+				result[name] = data
 			}
-			if exists != "true" {
-				return nil, errors.New("unexpected guestfish file status")
-			}
-			rawSize, err := query("filesize " + remote)
+		}
+		if result[dpkgStatus] == nil {
+			remote := root + "/" + dpkgStatusDirectory
+			exists, err := query("is-dir " + remote + " followsymlinks:false")
 			if err != nil {
 				return nil, err
 			}
-			size, err := strconv.ParseInt(rawSize, 10, 64)
-			if err != nil || size < 0 || size > osInventoryLimit(name) {
-				return nil, fmt.Errorf("invalid or oversized VM metadata %q", name)
+			switch exists {
+			case "true":
+				local := filepath.Join(directory, "status-names")
+				const done = "sentra-status-list-complete"
+				confirmation, err := query("ls0 " + remote + " " + local + "\necho " + done)
+				if err != nil {
+					return nil, err
+				}
+				if confirmation != done {
+					return nil, errors.New("unexpected guestfish directory response")
+				}
+				raw, err := readLocal(local, maxSourceBytes)
+				if err != nil {
+					return nil, err
+				}
+				if err := os.Remove(local); err != nil {
+					return nil, err
+				}
+				if len(raw) != 0 && raw[len(raw)-1] != 0 {
+					return nil, errors.New("incomplete guestfish directory response")
+				}
+				var metadata osInventoryMetadata
+				count := 0
+				for base := range strings.SplitSeq(string(raw), "\x00") {
+					name := dpkgStatusDirectory + "/" + base
+					if !isDebStatusFragment(name) {
+						continue
+					}
+					count++
+					if count > maxVMStatusFragments {
+						return nil, errors.New("VM Debian status directory exceeds the file count limit")
+					}
+					data, err := read(root, name, " followsymlinks:false")
+					if err != nil {
+						return nil, err
+					}
+					if data == nil {
+						continue
+					}
+					if err := metadata.store(name, data); err != nil {
+						return nil, err
+					}
+					result[name] = data
+				}
+			case "false":
+			default:
+				return nil, errors.New("unexpected guestfish directory status")
 			}
-			if size == 0 {
-				result[name] = []byte{}
-				continue
-			}
-			local := filepath.Join(directory, "metadata")
-			completion, err := query(fmt.Sprintf("download-offset %s %s 0 %d\necho sentra-download-complete", remote, local, size))
-			if err != nil {
-				return nil, err
-			}
-			if completion != "sentra-download-complete" {
-				return nil, errors.New("unexpected guestfish download response")
-			}
-			data, err := readLocal(local, size)
-			if err != nil {
-				return nil, err
-			}
-			if err = os.Remove(local); err != nil {
-				return nil, err
-			}
-			if int64(len(data)) != size {
-				return nil, fmt.Errorf("incomplete VM metadata %q", name)
-			}
-			result[name] = data
 		}
 		for name := range result {
 			if name != etcRelease && name != osRelease {

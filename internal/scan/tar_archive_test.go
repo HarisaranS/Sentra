@@ -162,3 +162,66 @@ func TestTarArchiveRejectsUnsafePathsAndBadGzipTrailer(t *testing.T) {
 		})
 	}
 }
+
+func TestDistrolessRootFSAndArchives(t *testing.T) {
+	ctx := context.Background()
+	files := map[string]string{
+		"etc/os-release":                              "ID=debian\nVERSION_ID=13\n",
+		"var/lib/dpkg/status.d/libtest:amd64":         "Package: libtest\nVersion: 1.2-3\nArchitecture: amd64\n",
+		"var/lib/dpkg/status.d/libtest:amd64.md5sums": "fixture checksum data\n",
+	}
+	root := t.TempDir()
+	var tarBytes, zipBytes bytes.Buffer
+	tarWriter, zipWriter := tar.NewWriter(&tarBytes), zip.NewWriter(&zipBytes)
+	for name, content := range files {
+		filename := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := tarWriter.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tarWriter, content); err != nil {
+			t.Fatal(err)
+		}
+		member, err := zipWriter.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(member, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tarWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, result Result, err error) {
+		t.Helper()
+		if err != nil || len(result.Packages) != 1 {
+			t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
+		}
+		p := result.Packages[0]
+		if p.Name != "libtest" || p.Version != "1.2-3" || p.Architecture != "amd64" ||
+			p.Ecosystem != "deb:debian:13" || p.Source != "var/lib/dpkg/status.d/libtest:amd64" {
+			t.Fatalf("unexpected inventory: %+v", p)
+		}
+	}
+	rootResult, err := RootFS(ctx, root)
+	check(t, rootResult, err)
+	for name, data := range map[string][]byte{"root.tar": tarBytes.Bytes(), "root.zip": zipBytes.Bytes()} {
+		t.Run(name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), name)
+			if err := os.WriteFile(filename, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Archive(ctx, filename)
+			check(t, result, err)
+		})
+	}
+}

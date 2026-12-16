@@ -2,6 +2,7 @@ package scan
 
 import (
 	"errors"
+	"path"
 	"strings"
 )
 
@@ -20,12 +21,26 @@ func osIdentity(release []byte) (string, string) {
 	return distro, versionID
 }
 
-func debPackages(raw []byte, distro, versionID string) ([]Package, error) {
-	ecosystem := "deb"
-	if distro != "" && versionID != "" {
-		ecosystem += ":" + distro + ":" + versionID
+const dpkgStatusDirectory = "var/lib/dpkg/status.d"
+
+func debEcosystem(distro, versionID string) string {
+	if distro == "" || versionID == "" {
+		return "deb"
 	}
-	return controlStatusPackages(raw, ecosystem, dpkgStatus)
+	return "deb:" + distro + ":" + versionID
+}
+
+func debPackages(raw []byte, distro, versionID string) ([]Package, error) {
+	return controlStatusPackages(raw, debEcosystem(distro, versionID), dpkgStatus)
+}
+
+func isDebStatusFragment(name string) bool {
+	if path.Clean(name) != name || path.Dir(name) != dpkgStatusDirectory {
+		return false
+	}
+	base := path.Base(name)
+	pkg, arch, qualified := strings.Cut(base, ":")
+	return !strings.HasSuffix(base, ".md5sums") && validDebIdentifier(pkg) && (!qualified || validDebIdentifier(arch))
 }
 
 func controlStatusPackages(raw []byte, ecosystem, source string) ([]Package, error) {
