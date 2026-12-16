@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -77,6 +78,14 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	if len(result.Findings) != 1 || result.Findings[0].Path != "image-config.json#/config/Env/0" {
 		t.Fatalf("missing OCI config finding: %+v", result.Findings)
 	}
+	for _, platform := range []string{"linux/arm64", "linux/amd64/v3"} {
+		if _, err := ImagePlatform(ctx, dir, "example", platform); err == nil || !strings.Contains(err.Error(), "no OCI image manifest matches") {
+			t.Fatalf("expected config platform mismatch for %s, got %v", platform, err)
+		}
+	}
+	if result, err := ImagePlatform(ctx, dir, "example", "linux/amd64"); err != nil || result.ImageManifest != manifest.Digest {
+		t.Fatalf("expected the config to identify an unqualified image, got %q, %v", result.ImageManifest, err)
+	}
 	configPath := filepath.Join("blobs", "sha256", strings.TrimPrefix(config.Digest, "sha256:"))
 	data, err := os.ReadFile(filepath.Join(dir, configPath))
 	if err != nil {
@@ -93,6 +102,22 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	otherConfig := blob(ociConfig, []byte(`{"architecture":"arm64","os":"linux","variant":"v8"}`))
 	other := blob(ociManifest, encode(map[string]any{"schemaVersion": 2, "config": otherConfig, "layers": []descriptor{layer}}))
 	other.Platform = &ociPlatform{OS: "linux", Architecture: "arm64", Variant: "v8"}
+	unqualifiedAMD, unqualifiedARM := manifest, other
+	unqualifiedAMD.Platform, unqualifiedARM.Platform = nil, nil
+	put("index.json", encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{unqualifiedAMD, unqualifiedARM}}))
+	for platform, expected := range map[string]string{"linux/amd64": manifest.Digest, "linux/arm64/v8": other.Digest} {
+		result, err := ImagePlatform(ctx, dir, "", platform)
+		if err != nil || result.ImageManifest != expected {
+			t.Fatalf("expected config-based selection for %s, got %q, %v", platform, result.ImageManifest, err)
+		}
+	}
+	duplicatePlatform := blob(ociManifest, encode(map[string]any{
+		"schemaVersion": 2, "mediaType": ociManifest, "config": config, "layers": []descriptor{layer},
+	}))
+	put("index.json", encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{unqualifiedAMD, duplicatePlatform}}))
+	if _, err := ImagePlatform(ctx, dir, "", "linux/amd64"); err == nil || !strings.Contains(err.Error(), "multiple OCI images match") {
+		t.Fatalf("expected rejection of ambiguous unqualified images, got %v", err)
+	}
 	indexData := encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{manifest, other}})
 	nested := blob(ociIndex, indexData)
 	nested.Annotations = manifest.Annotations
@@ -120,6 +145,39 @@ func TestOCIImageDirectoryWithZstandardLayer(t *testing.T) {
 	if _, err := ImagePlatform(ctx, dir, "example", "linux/amd64"); err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("expected a digest failure for corrupted OCI data: %v", err)
 	}
+	t.Run("Docker schema 2 manifest list", func(t *testing.T) {
+		var compressed bytes.Buffer
+		gzipWriter := gzip.NewWriter(&compressed)
+		if _, err := gzipWriter.Write(buffer.Bytes()); err != nil {
+			t.Fatal(err)
+		}
+		if err := gzipWriter.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for _, layerType := range []string{dockerLayer, dockerForeignLayer} {
+			layer := blob(layerType, compressed.Bytes())
+			config := blob(dockerConfig, []byte(`{"architecture":"amd64","os":"linux"}`))
+			manifest := blob(dockerManifest, encode(map[string]any{
+				"schemaVersion": 2, "mediaType": dockerManifest, "config": config, "layers": []descriptor{layer},
+			}))
+			manifest.Platform = &ociPlatform{OS: "linux", Architecture: "amd64"}
+			list := blob(dockerManifestList, encode(map[string]any{
+				"schemaVersion": 2, "mediaType": dockerManifestList, "manifests": []descriptor{manifest},
+			}))
+			list.Annotations = map[string]string{"org.opencontainers.image.ref.name": "docker"}
+			put("index.json", encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{list}}))
+			result, err := ImagePlatform(ctx, dir, "docker", "linux/amd64")
+			if err != nil || result.ImageManifest != manifest.Digest || len(result.Packages) != 1 || result.Packages[0].Name != "example" {
+				t.Fatalf("unexpected Docker schema 2 scan for %s: %+v, %v", layerType, result, err)
+			}
+			mislabeled := list
+			mislabeled.MediaType = ociIndex
+			put("index.json", encode(ociImageIndex{SchemaVersion: 2, Manifests: []descriptor{mislabeled}}))
+			if _, err := ImagePlatform(ctx, dir, "docker", "linux/amd64"); err == nil || !strings.Contains(err.Error(), "invalid nested OCI image index") {
+				t.Fatalf("expected rejection of mismatched list media types, got %v", err)
+			}
+		}
+	})
 }
 
 func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {

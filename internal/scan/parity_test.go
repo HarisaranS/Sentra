@@ -1,7 +1,10 @@
 package scan
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +13,7 @@ import (
 	"testing"
 )
 
-func TestRepositoryScanUsesCommittedFiles(t *testing.T) {
+func TestTreeScansUseSelectedSnapshots(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("requires Git")
 	}
@@ -23,20 +26,56 @@ func TestRepositoryScanUsesCommittedFiles(t *testing.T) {
 		}
 	}
 	git("init", "-q")
+	git("-c", "user.email=test@example.test", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "base")
 	file := filepath.Join(dir, "Gemfile.lock")
 	old := []byte("GEM\n  remote: https://rubygems.org/\n  specs:\n    example (1.2.3)\n")
 	if err := os.WriteFile(file, old, 0600); err != nil {
 		t.Fatal(err)
 	}
-	git("add", "Gemfile.lock")
-	git("-c", "user.email=test@example.test", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+	var jar bytes.Buffer
+	writer := zip.NewWriter(&jar)
+	entry, err := writer.Create("META-INF/maven/example/library/pom.properties")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(entry, "groupId=example\nartifactId=library\nversion=3.2.1\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(dir, "library.jar")
+	if err := os.WriteFile(artifact, jar.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "Gemfile.lock", "library.jar")
 	if err := os.WriteFile(file, []byte(strings.Replace(string(old), "1.2.3", "2.0.0", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := Repository(context.Background(), dir, "HEAD")
-	if err != nil || len(result.Packages) != 1 || result.Packages[0].Version != "1.2.3" {
-		t.Fatalf("committed inventory: %+v %v", result.Packages, err)
+	assertInventory := func(result Result, err error, gemVersion string) {
+		t.Helper()
+		if err != nil || len(result.Packages) != 2 ||
+			!slices.ContainsFunc(result.Packages, func(p Package) bool {
+				return p.Ecosystem == "rubygems" && p.Name == "example" && p.Version == gemVersion
+			}) || !slices.ContainsFunc(result.Packages, func(p Package) bool {
+			return p.Ecosystem == "maven" && p.Name == "example:library" && p.Version == "3.2.1" &&
+				p.Source == "library.jar!/META-INF/maven/example/library/pom.properties"
+		}) {
+			t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
+		}
 	}
+	worktree, err := Directory(context.Background(), dir)
+	assertInventory(worktree, err, "2.0.0")
+	if err := os.Remove(artifact); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := Staged(context.Background(), dir)
+	assertInventory(staged, err, "1.2.3")
+	git("-c", "user.email=test@example.test", "-c", "user.name=Test", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+	committed, err := Repository(context.Background(), dir, "HEAD")
+	assertInventory(committed, err, "1.2.3")
+	changes, err := Changes(context.Background(), dir, "HEAD^", "HEAD")
+	assertInventory(changes, err, "1.2.3")
 }
 
 func TestNewLockfilesAndInfrastructureOnly(t *testing.T) {
@@ -75,5 +114,30 @@ func TestGradleLockedCoordinates(t *testing.T) {
 	roundtrip, ok := packageURLIdentity("pkg:maven/org.example/widget@1.2.3")
 	if !ok || roundtrip.Name != packages[0].Name || roundtrip.Ecosystem != packages[0].Ecosystem {
 		t.Fatalf("unexpected Maven PURL: %+v", roundtrip)
+	}
+}
+
+func TestLegacyGradleLockfileThroughFilesystemScan(t *testing.T) {
+	dir := t.TempDir()
+	filename := "subproject/gradle/dependency-locks/runtimeClasspath.lockfile"
+	for _, name := range []string{filename, "subproject/other/dependency-locks/runtimeClasspath.lockfile"} {
+		fullPath := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(fullPath, []byte("# Gradle locked dependencies\r\norg.example:widget:1.2.3\r\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Directory(context.Background(), dir)
+	if err != nil || len(result.Packages) != 1 {
+		t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
+	}
+	pkg := result.Packages[0]
+	if pkg.Ecosystem != "maven" || pkg.Name != "org.example:widget" || pkg.Version != "1.2.3" || pkg.Source != filename {
+		t.Fatalf("unexpected Gradle package: %+v", pkg)
+	}
+	if _, err := gradlePackages(filename, []byte("org.example:widget:1.2.3=runtimeClasspath")); err == nil {
+		t.Fatal("accepted a unified lock entry in a legacy configuration lockfile")
 	}
 }

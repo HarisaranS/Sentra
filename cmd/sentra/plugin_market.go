@@ -364,11 +364,20 @@ func servePluginMarket(ctx context.Context, directory, address, cert, key string
 	server := http.Server{Addr: address, Handler: handler, TLSConfig: tlsConfig,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second, WriteTimeout: writeTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
-	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
+	shutdown := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() {
+		deadline, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		err := server.Shutdown(deadline)
+		if err != nil {
+			_ = server.Close()
+		}
+		shutdown <- err
+	})
 	defer stop()
 	err = server.ListenAndServeTLS(cert, key)
 	if errors.Is(err, http.ErrServerClosed) && ctx.Err() != nil {
-		return nil
+		return <-shutdown
 	}
 	return err
 }
@@ -379,6 +388,23 @@ func pluginMarketHandler(root *os.Root) http.Handler {
 
 func marketHandler(root *os.Root, visible func(string, string) bool) http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		directory, err := root.Open(".")
+		if err == nil {
+			defer directory.Close()
+			_, err = directory.ReadDir(1)
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "marketplace storage unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/releases", func(w http.ResponseWriter, r *http.Request) {
 		releases, err := listMarketReleases(root, visible)
 		if err != nil {

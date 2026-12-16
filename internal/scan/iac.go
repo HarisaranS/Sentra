@@ -211,9 +211,11 @@ func terraformPointerToken(value string) string {
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
 var terraformContextFields = map[string][]string{
-	"aws_rds_cluster": rdsClusterRestoreFields,
-	"aws_cloudtrail":  {"kms_key_id", "cloud_watch_logs_group_arn"},
-	"aws_kms_key":     {"customer_master_key_spec", "custom_key_store_id"},
+	"aws_iam_account_password_policy": {"minimum_password_length", "password_reuse_prevention"},
+	"aws_rds_cluster":                 rdsClusterRestoreFields,
+	"aws_ecr_repository":              {"image_tag_mutability"},
+	"aws_cloudtrail":                  {"kms_key_id", "cloud_watch_logs_group_arn"},
+	"aws_kms_key":                     {"customer_master_key_spec", "custom_key_store_id"},
 }
 
 func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
@@ -237,9 +239,47 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 			Rule: "terraform-" + rule.id, Path: filename, Pointer: pointer + "/" + rule.property, Severity: "high", Message: rule.message,
 		})
 	}
+	if kind == "aws_iam_account_password_policy" {
+		for _, control := range []struct {
+			field, id, message string
+			minimum            int
+		}{
+			{"minimum_password_length", "iam-password-length-below-benchmark", "The IAM account password policy explicitly requires fewer than 14 characters.", 14},
+			{"password_reuse_prevention", "iam-password-reuse-below-benchmark", "The IAM account password policy explicitly remembers fewer than 24 previous passwords.", 24},
+		} {
+			var configured *int
+			if json.Unmarshal(properties[control.field], &configured) != nil || configured == nil || *configured >= control.minimum || *configured < 0 {
+				continue
+			}
+			if recordCount(*result) >= maxResultRecords {
+				return errors.New("Terraform findings exceed the record limit")
+			}
+			result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+				Rule: "terraform-" + control.id, Path: filename, Pointer: pointer + "/" + control.field, Severity: "medium", Message: control.message,
+			})
+		}
+	}
+	if kind == "aws_ecr_repository" {
+		return appendECRTagFinding(result, "terraform", filename, pointer+"/image_tag_mutability", 0, properties["image_tag_mutability"])
+	}
 	if kind == "aws_cloudtrail" {
 		return appendCloudTrailCheck(result, "terraform", filename, pointer+"/", 0, properties, "kms_key_id", "cloud_watch_logs_group_arn")
 	}
+	return nil
+}
+
+func appendECRTagFinding(result *Result, source, filename, pointer string, document int, value json.RawMessage) error {
+	var mode string
+	if json.Unmarshal(value, &mode) != nil || (mode != "MUTABLE" && mode != "MUTABLE_WITH_EXCLUSION") {
+		return nil
+	}
+	if recordCount(*result) >= maxResultRecords {
+		return errors.New("ECR findings exceed the record limit")
+	}
+	result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+		Rule: source + "-ecr-mutable-tags", Path: filename, Pointer: pointer, Document: document,
+		Severity: "medium", Message: "The ECR repository explicitly permits mutable image tags.",
+	})
 	return nil
 }
 

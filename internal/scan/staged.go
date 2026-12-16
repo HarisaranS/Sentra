@@ -44,6 +44,7 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 	if oversized {
 		return Result{}, errors.New("Git diff exceeds the size limit")
 	}
+	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	for len(diff) > 0 {
 		header, remainder, ok := bytes.Cut(diff, []byte{0})
 		nameBytes, remainder, complete := bytes.Cut(remainder, []byte{0})
@@ -56,11 +57,11 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 		if fields[1] != "100644" && fields[1] != "100755" || excludedPath(name) {
 			continue
 		}
-		data, oversized, err := gitOutput(ctx, root, fileLimit(name), "cat-file", "blob", fields[3])
+		data, oversized, err := gitOutput(ctx, root, treeFileLimit(name), "cat-file", "blob", fields[3])
 		if err != nil {
 			return Result{}, fmt.Errorf("changed file %q: %w", name, err)
 		}
-		if err := analyzeFile(ctx, name, data, oversized, &result); err != nil {
+		if err := budget.scanFile(ctx, name, data, oversized, &result); err != nil {
 			return Result{}, err
 		}
 	}
@@ -120,6 +121,7 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 		return Result{}, errors.New("Git tree exceeds the size limit")
 	}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
+	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	for len(tree) > 0 {
 		entry, remainder, complete := bytes.Cut(tree, []byte{0})
 		tree = remainder
@@ -132,11 +134,11 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || excludedPath(name) {
 			continue
 		}
-		data, oversized, err := gitOutput(ctx, root, fileLimit(name), "cat-file", "blob", fields[2])
+		data, oversized, err := gitOutput(ctx, root, treeFileLimit(name), "cat-file", "blob", fields[2])
 		if err != nil {
 			return Result{}, fmt.Errorf("committed file %q: %w", name, err)
 		}
-		if err := analyzeFile(ctx, name, data, oversized, &result); err != nil {
+		if err := budget.scanFile(ctx, name, data, oversized, &result); err != nil {
 			return Result{}, err
 		}
 	}

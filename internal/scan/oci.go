@@ -14,10 +14,15 @@ import (
 )
 
 const (
-	ociIndex    = "application/vnd.oci.image.index.v1+json"
-	ociManifest = "application/vnd.oci.image.manifest.v1+json"
-	ociConfig   = "application/vnd.oci.image.config.v1+json"
-	ociLayer    = "application/vnd.oci.image.layer.v1.tar"
+	ociIndex           = "application/vnd.oci.image.index.v1+json"
+	ociManifest        = "application/vnd.oci.image.manifest.v1+json"
+	ociConfig          = "application/vnd.oci.image.config.v1+json"
+	ociLayer           = "application/vnd.oci.image.layer.v1.tar"
+	dockerManifestList = "application/vnd.docker.distribution.manifest.list.v2+json"
+	dockerManifest     = "application/vnd.docker.distribution.manifest.v2+json"
+	dockerConfig       = "application/vnd.docker.container.image.v1+json"
+	dockerLayer        = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+	dockerForeignLayer = "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip"
 )
 
 type descriptor struct {
@@ -35,6 +40,7 @@ type ociPlatform struct {
 }
 
 type ociImageIndex struct {
+	MediaType     string       `json:"mediaType"`
 	SchemaVersion int          `json:"schemaVersion"`
 	Manifests     []descriptor `json:"manifests"`
 }
@@ -123,39 +129,19 @@ func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	manifestData, err := readVerifiedOCIJSON(ctx, open, selected)
+	manifest, config, err := readOCIImageMetadata(ctx, open, selected, nil)
 	if err != nil {
 		return Result{}, err
 	}
-	var manifest struct {
-		SchemaVersion int          `json:"schemaVersion"`
-		Config        descriptor   `json:"config"`
-		Layers        []descriptor `json:"layers"`
-	}
-	if json.Unmarshal(manifestData, &manifest) != nil || manifest.SchemaVersion != 2 || manifest.Layers == nil || manifest.Config.MediaType != ociConfig {
-		return Result{}, errors.New("invalid OCI image manifest")
-	}
-	raw, err := readVerifiedOCIJSON(ctx, open, manifest.Config)
-	if err != nil {
-		return Result{}, err
-	}
-	var config imageConfig
-	if json.Unmarshal(raw, &config) != nil {
-		return Result{}, errors.New("invalid OCI image config")
-	}
-	if platform != "" {
-		base := config.OS + "/" + config.Architecture
-		if platform != base && platform != base+"/"+config.Variant &&
-			!(config.Variant == "" && strings.HasPrefix(platform, base+"/")) {
-			return Result{}, errors.New("selected OCI image config does not match the platform")
-		}
+	if platform != "" && !ociConfigMatchesPlatform(config, selected.Platform, platform) {
+		return Result{}, errors.New("selected OCI image config does not match the platform")
 	}
 
 	files := make(map[string]imageFile)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	for _, layer := range manifest.Layers {
 		switch layer.MediaType {
-		case ociLayer, ociLayer + "+gzip", ociLayer + "+zstd",
+		case ociLayer, ociLayer + "+gzip", ociLayer + "+zstd", dockerLayer, dockerForeignLayer,
 			"application/vnd.oci.image.layer.nondistributable.v1.tar",
 			"application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
 			"application/vnd.oci.image.layer.nondistributable.v1.tar+zstd":
@@ -191,6 +177,53 @@ func scanOCIStore(ctx context.Context, open ociOpen, ref, platform string) (Resu
 	return result, nil
 }
 
+type ociImageManifest struct {
+	SchemaVersion int          `json:"schemaVersion"`
+	MediaType     string       `json:"mediaType"`
+	Config        descriptor   `json:"config"`
+	Layers        []descriptor `json:"layers"`
+}
+
+func readOCIImageMetadata(ctx context.Context, open ociOpen, item descriptor, budget *int64) (ociImageManifest, imageConfig, error) {
+	var manifest ociImageManifest
+	var config imageConfig
+	read := func(desc descriptor) ([]byte, error) {
+		if budget != nil {
+			if desc.Size <= 0 || desc.Size > *budget {
+				return nil, errors.New("OCI platform metadata exceeds the selection limit")
+			}
+			*budget -= desc.Size
+		}
+		return readVerifiedOCIJSON(ctx, open, desc)
+	}
+	raw, err := read(item)
+	if err != nil {
+		return manifest, config, err
+	}
+	configType := ociConfig
+	if item.MediaType == dockerManifest {
+		configType = dockerConfig
+	}
+	if json.Unmarshal(raw, &manifest) != nil || manifest.SchemaVersion != 2 || manifest.Layers == nil ||
+		manifest.Config.MediaType != configType || (manifest.MediaType != "" && manifest.MediaType != item.MediaType) {
+		return manifest, config, errors.New("invalid OCI image manifest")
+	}
+	raw, err = read(manifest.Config)
+	if err != nil {
+		return manifest, config, err
+	}
+	if json.Unmarshal(raw, &config) != nil {
+		return manifest, config, errors.New("invalid OCI image config")
+	}
+	return manifest, config, nil
+}
+
+func ociConfigMatchesPlatform(config imageConfig, descriptorPlatform *ociPlatform, platform string) bool {
+	base := config.OS + "/" + config.Architecture
+	return platform == base || platform == base+"/"+config.Variant ||
+		(config.Variant == "" && descriptorPlatform != nil && platform == base+"/"+descriptorPlatform.Variant)
+}
+
 // OCI indexes are ordered. Require an explicit selector if multiple distinct
 // images remain, including when a selector omits an architecture variant.
 func selectOCIManifest(ctx context.Context, open ociOpen, candidates []descriptor, platform string) (descriptor, error) {
@@ -202,6 +235,7 @@ func selectOCIManifest(ctx context.Context, open ociOpen, candidates []descripto
 	visited := 0
 	var indexBytes int64
 	var selected descriptor
+	var unqualified []descriptor
 	for len(stack) > 0 {
 		if err := ctx.Err(); err != nil {
 			return descriptor{}, err
@@ -224,12 +258,12 @@ func selectOCIManifest(ctx context.Context, open ociOpen, candidates []descripto
 		if platform != "" && p != nil {
 			base := p.OS + "/" + p.Architecture
 			if platform != base && platform != base+"/"+p.Variant &&
-				!(item.MediaType == ociIndex && p.Variant == "" && strings.HasPrefix(platform, base+"/")) {
+				!((item.MediaType == ociIndex || item.MediaType == dockerManifestList) && p.Variant == "" && strings.HasPrefix(platform, base+"/")) {
 				continue
 			}
 		}
 		switch item.MediaType {
-		case ociIndex:
+		case ociIndex, dockerManifestList:
 			if len(stack) >= 8 {
 				return descriptor{}, errors.New("OCI image index exceeds nesting limit")
 			}
@@ -242,19 +276,48 @@ func selectOCIManifest(ctx context.Context, open ociOpen, candidates []descripto
 				return descriptor{}, err
 			}
 			var index ociImageIndex
-			if json.Unmarshal(raw, &index) != nil || index.SchemaVersion != 2 || index.Manifests == nil {
+			if json.Unmarshal(raw, &index) != nil || index.SchemaVersion != 2 || index.Manifests == nil ||
+				(index.MediaType != "" && index.MediaType != item.MediaType) {
 				return descriptor{}, errors.New("invalid nested OCI image index")
 			}
 			stack = append(stack, frame{items: index.Manifests, p: p})
-		case ociManifest:
-			if platform != "" && p == nil {
-				continue
-			}
-			if selected.Digest != "" && (selected.Digest != item.Digest || selected.Size != item.Size) {
-				return descriptor{}, errors.New("multiple OCI images match; select a unique image with --ref and --platform")
-			}
+		case ociManifest, dockerManifest:
 			if item.Digest == "" {
 				return descriptor{}, errors.New("missing OCI image digest")
+			}
+			item.Platform = p
+			if platform != "" && p == nil {
+				unqualified = append(unqualified, item)
+				continue
+			}
+			if selected.Digest != "" && !sameOCIManifest(selected, item) {
+				return descriptor{}, errors.New("multiple OCI images match; select a unique image with --ref and --platform")
+			}
+			selected = item
+		}
+	}
+	if selected.Digest == "" && len(unqualified) != 0 {
+		budget := int64(16 * maxSourceBytes)
+		type manifestIdentity struct {
+			digest, mediaType string
+			size              int64
+		}
+		seen := make(map[manifestIdentity]bool)
+		for _, item := range unqualified {
+			key := manifestIdentity{item.Digest, item.MediaType, item.Size}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			_, config, err := readOCIImageMetadata(ctx, open, item, &budget)
+			if err != nil {
+				return descriptor{}, err
+			}
+			if !ociConfigMatchesPlatform(config, nil, platform) {
+				continue
+			}
+			if selected.Digest != "" {
+				return descriptor{}, errors.New("multiple OCI images match; select a unique image with --ref and --platform")
 			}
 			selected = item
 		}
@@ -263,6 +326,10 @@ func selectOCIManifest(ctx context.Context, open ociOpen, candidates []descripto
 		return descriptor{}, errors.New("no OCI image manifest matches the reference and platform")
 	}
 	return selected, nil
+}
+
+func sameOCIManifest(a, b descriptor) bool {
+	return a.Digest == b.Digest && a.Size == b.Size && a.MediaType == b.MediaType
 }
 
 func readVerifiedOCIJSON(ctx context.Context, open ociOpen, item descriptor) ([]byte, error) {

@@ -10,6 +10,7 @@ const (
 	cloudTrailControls = "https://docs.aws.amazon.com/securityhub/latest/userguide/cloudtrail-controls.html"
 	kmsControls        = "https://docs.aws.amazon.com/securityhub/latest/userguide/kms-controls.html"
 	ec2Controls        = "https://docs.aws.amazon.com/securityhub/latest/userguide/ec2-controls.html"
+	iamControls        = "https://docs.aws.amazon.com/securityhub/latest/userguide/iam-controls.html"
 )
 
 // IaCControl identifies the published control associated with a supported rule.
@@ -22,6 +23,12 @@ func IaCControl(rule string) *ControlReference {
 	const rdsSecurityHub = "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
 	const neptune = "https://docs.aws.amazon.com/securityhub/latest/userguide/neptune-controls.html"
 	switch rule {
+	case "terraform-ecr-mutable-tags", "cloudformation-ecr-mutable-tags":
+		return &ControlReference{"AWS Security Hub CSPM", "ECR.2", "https://docs.aws.amazon.com/securityhub/latest/userguide/ecr-controls.html"}
+	case "terraform-iam-password-length-below-benchmark":
+		return &ControlReference{"AWS Security Hub CSPM", "IAM.15", iamControls}
+	case "terraform-iam-password-reuse-below-benchmark":
+		return &ControlReference{"AWS Security Hub CSPM", "IAM.16", iamControls}
 	case "terraform-cloudtrail-log-validation-disabled", "cloudformation-cloudtrail-log-validation-disabled":
 		return &ControlReference{"AWS Security Hub CSPM", "CloudTrail.4", cloudTrailControls}
 	case "terraform-cloudtrail-kms-key-unset", "cloudformation-cloudtrail-kms-key-unset":
@@ -114,6 +121,10 @@ func IaCControl(rule string) *ControlReference {
 func IaCBenchmarks(rule string) []ControlReference {
 	const cis = "CIS AWS Foundations Benchmark v5.0.0"
 	switch rule {
+	case "terraform-iam-password-length-below-benchmark":
+		return []ControlReference{{cis, "1.7", iamControls}}
+	case "terraform-iam-password-reuse-below-benchmark":
+		return []ControlReference{{cis, "1.8", iamControls}}
 	case "terraform-cloudtrail-log-validation-disabled", "cloudformation-cloudtrail-log-validation-disabled":
 		return []ControlReference{{cis, "3.2", cloudTrailControls}}
 	case "terraform-cloudtrail-kms-key-unset", "cloudformation-cloudtrail-kms-key-unset":

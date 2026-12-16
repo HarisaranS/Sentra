@@ -32,14 +32,14 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 	for _, block := range resources.Blocks {
 		kind, name := block.Labels[0], block.Labels[1]
 		rules := literalBooleanRules[kind]
-		if len(rules) == 0 && kind != "aws_instance" {
+		contextFields := terraformContextFields[kind]
+		if len(rules) == 0 && len(contextFields) == 0 && kind != "aws_instance" {
 			continue
 		}
 		schema := &hcl.BodySchema{}
 		for _, rule := range rules {
 			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: rule.property})
 		}
-		contextFields := terraformContextFields[kind]
 		for _, property := range contextFields {
 			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: property})
 		}

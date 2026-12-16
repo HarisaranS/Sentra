@@ -84,6 +84,11 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		resource := template.Resources[name]
 		properties := resource.Properties
 		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
+		if resource.Type == "AWS::ECR::Repository" {
+			if err := appendECRTagFinding(result, "cloudformation", filename, pointer+"ImageTagMutability", document, properties["ImageTagMutability"]); err != nil {
+				return err
+			}
+		}
 		if resource.Type == "AWS::EC2::Instance" {
 			var metadata struct {
 				Tokens   json.RawMessage `json:"HttpTokens"`

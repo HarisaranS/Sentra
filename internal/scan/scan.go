@@ -121,11 +121,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 				return nil
 			}
 		}
-		limit := fileLimit(relative)
-		nested := inventoryOS && isNestedPackageArchive(relative)
-		if nested {
-			limit = maxNestedArchiveBytes
-		}
+		limit := treeFileLimit(relative)
 		if configurationOnly {
 			limit = maxSourceBytes
 		}
@@ -155,16 +151,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			}
 			return nil
 		}
-		if nested && !oversized {
-			if err := analyzeArchiveMember(ctx, relative, relative, data, true, 0, &budget.entries, &budget.expanded, &result); err != nil {
-				return err
-			}
-			if recordCount(result) > maxResultRecords {
-				return errors.New("scan results exceed the record limit")
-			}
-			return nil
-		}
-		return analyzeFile(ctx, relative, data, oversized, &result)
+		return budget.scanFile(ctx, relative, data, oversized, &result)
 	})
 	if err != nil {
 		return Result{}, err

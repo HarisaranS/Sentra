@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -305,6 +306,55 @@ Resources:
 	}
 }
 
+func TestIAMAccountPasswordPolicyBenchmarks(t *testing.T) {
+	for _, fixture := range []struct {
+		path, source string
+	}{
+		{"main.tf", `
+resource "aws_iam_account_password_policy" "weak" {
+  minimum_password_length   = 13
+  password_reuse_prevention = 23
+}
+resource "aws_iam_account_password_policy" "at_threshold" {
+  minimum_password_length   = 14
+  password_reuse_prevention = 24
+}
+resource "aws_iam_account_password_policy" "unresolved" {
+  minimum_password_length = var.length
+}
+`},
+		{"main.tf.json", `{"resource":{"aws_iam_account_password_policy":{
+			"weak":{"minimum_password_length":13,"password_reuse_prevention":23},
+			"at_threshold":{"minimum_password_length":14,"password_reuse_prevention":24}
+		}}}`},
+		{"plan.json", `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"type":"aws_iam_account_password_policy","mode":"managed","values":{"minimum_password_length":13,"password_reuse_prevention":23}},
+			{"type":"aws_iam_account_password_policy","mode":"managed","values":{"minimum_password_length":14,"password_reuse_prevention":24}},
+			{"type":"aws_iam_account_password_policy","mode":"managed","values":{"minimum_password_length":null}}
+		]}}}`},
+	} {
+		t.Run(fixture.path, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(fixture.path, []byte(fixture.source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			expected := map[string]string{"IAM.15": "1.7", "IAM.16": "1.8"}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || len(finding.Benchmarks) != 1 ||
+					finding.Benchmarks[0].Framework != "CIS AWS Foundations Benchmark v5.0.0" ||
+					finding.Benchmarks[0].Control != expected[finding.Control.Control] {
+					t.Fatalf("unexpected password policy finding: %+v", finding)
+				}
+				delete(expected, finding.Control.Control)
+			}
+			if len(expected) > 0 {
+				t.Fatalf("missing IAM control mappings: %v", expected)
+			}
+		})
+	}
+}
+
 func TestCloudTrailAndKMSBenchmarkMappings(t *testing.T) {
 	for _, test := range []struct {
 		filename, source string
@@ -353,6 +403,55 @@ resource "aws_kms_key" "asymmetric" {
 			}
 			if len(want) != 0 {
 				t.Fatalf("missing benchmark controls: %v", want)
+			}
+		})
+	}
+}
+
+func TestECRMutableTagControl(t *testing.T) {
+	for _, fixture := range []struct {
+		path, source, pointerSuffix string
+	}{
+		{"main.tf", `
+resource "aws_ecr_repository" "mutable" {
+  image_tag_mutability = "MUTABLE_WITH_EXCLUSION"
+}
+resource "aws_ecr_repository" "immutable" {
+  image_tag_mutability = "IMMUTABLE"
+}
+resource "aws_ecr_repository" "unknown" {
+  image_tag_mutability = var.tag_mode
+}
+`, "/image_tag_mutability"},
+		{"plan.json", `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"type":"aws_ecr_repository","mode":"managed","values":{"image_tag_mutability":"MUTABLE"}},
+			{"type":"aws_ecr_repository","mode":"managed","values":{"image_tag_mutability":null}}
+		]}}}`, "/image_tag_mutability"},
+		{"stack.yml", `
+Resources:
+  Mutable:
+    Type: AWS::ECR::Repository
+    Properties:
+      ImageTagMutability: MUTABLE
+  Unknown:
+    Type: AWS::ECR::Repository
+    Properties:
+      ImageTagMutability:
+        Ref: TagMode
+`, "/ImageTagMutability"},
+	} {
+		t.Run(fixture.path, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(fixture.path, []byte(fixture.source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != 1 {
+				t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
+			}
+			finding := result.Misconfigurations[0]
+			if finding.Control == nil || finding.Control.Control != "ECR.2" || !strings.HasSuffix(finding.Pointer, fixture.pointerSuffix) {
+				t.Fatalf("unexpected registry finding: %+v", finding)
 			}
 		})
 	}

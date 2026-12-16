@@ -70,15 +70,28 @@ func TestEnterpriseJavaArchiveInventory(t *testing.T) {
 		}
 		return buffer.Bytes()
 	}
-	war := pack("WEB-INF/classes/META-INF/maven/demo/web/pom.properties", "groupId=demo\nartifactId=web\nversion=1.2.3\n")
-	ear := pack("app/site.war", string(war))
-	filename := filepath.Join(t.TempDir(), "app.ear")
-	if err := os.WriteFile(filename, ear, 0600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := Archive(context.Background(), filename)
-	if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "demo:web" || result.Packages[0].Source != "app/site.war!/WEB-INF/classes/META-INF/maven/demo/web/pom.properties" {
-		t.Fatalf("unexpected EAR scan: %+v, %v", result.Packages, err)
+	const metadata = "groupId=demo\nartifactId=web\nversion=1.2.3\n"
+	war := pack("WEB-INF/classes/META-INF/maven/demo/web/pom.properties", metadata)
+	jar := pack("META-INF/maven/demo/web/pom.properties", metadata)
+	aar := pack("classes.jar", string(jar))
+	for _, fixture := range []struct {
+		name, source string
+		data         []byte
+	}{
+		{"app.ear", "app/site.war!/WEB-INF/classes/META-INF/maven/demo/web/pom.properties", pack("app/site.war", string(war))},
+		{"boot.jar", "BOOT-INF/classes/META-INF/maven/demo/web/pom.properties", pack("BOOT-INF/classes/META-INF/maven/demo/web/pom.properties", metadata)},
+		{"bundle.zip", "lib/example.aar!/classes.jar!/META-INF/maven/demo/web/pom.properties", pack("lib/example.aar", string(aar))},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), fixture.name)
+			if err := os.WriteFile(filename, fixture.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Archive(context.Background(), filename)
+			if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "demo:web" || result.Packages[0].Source != fixture.source {
+				t.Fatalf("unexpected archive scan: %+v, %v", result.Packages, err)
+			}
+		})
 	}
 }
 
@@ -117,5 +130,20 @@ func TestNestedWheelInventory(t *testing.T) {
 	const source = "vendor/example-1.2.3-py3-none-any.whl!/example-1.2.3.dist-info/METADATA"
 	if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "example" || result.Packages[0].Source != source {
 		t.Fatalf("unexpected nested wheel inventory: %+v, %v", result.Packages, err)
+	}
+}
+
+func TestTreeArchiveBudgetIncludesOuterArchives(t *testing.T) {
+	var data bytes.Buffer
+	if err := zip.NewWriter(&data).Close(); err != nil {
+		t.Fatal(err)
+	}
+	var result Result
+	budget := nestedArchiveBudget{entries: 10, expanded: uint64(data.Len())}
+	if err := budget.scanFile(context.Background(), "first.jar", data.Bytes(), false, &result); err != nil {
+		t.Fatal(err)
+	}
+	if err := budget.scanFile(context.Background(), "second.jar", data.Bytes(), false, &result); err == nil {
+		t.Fatal("accepted a second archive after the shared byte budget was exhausted")
 	}
 }

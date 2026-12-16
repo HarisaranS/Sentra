@@ -191,3 +191,26 @@ func TestPluginMarketplaceReleaseRoundTrip(t *testing.T) {
 		t.Fatalf("failed verification published files: %v", err)
 	}
 }
+
+func TestMarketplaceHealth(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := pluginMarketHandler(root)
+	check := func(path string, expected int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != expected || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s status = %d, want %d; headers: %v", path, w.Code, expected, w.Header())
+		}
+	}
+	check("/readyz", http.StatusNoContent)
+	check("/livez", http.StatusNoContent)
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check("/readyz", http.StatusServiceUnavailable)
+	check("/livez", http.StatusNoContent)
+}

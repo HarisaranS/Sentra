@@ -53,10 +53,14 @@ spec:
             - name: https
               containerPort: 8444
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              scheme: HTTPS
+              path: /readyz
               port: https
           livenessProbe:
-            tcpSocket:
+            httpGet:
+              scheme: HTTPS
+              path: /livez
               port: https
           resources:
             {{- toYaml .Values.marketplace.resources | nindent 12 }}

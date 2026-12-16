@@ -11,13 +11,16 @@ import (
 
 func additionalLockfile(filename string) bool {
 	base := path.Base(filename)
-	return isCondaInventory(filename) || isComposerInventory(filename) || base == "bun.lock" || base == "deno.lock" || strings.HasSuffix(base, ".deps.json") || base == "pubspec.lock" || base == "poetry.lock" || base == "Package.resolved" || base == "yarn.lock" || base == "Pipfile.lock" || base == "uv.lock" || base == "requirements.txt" || base == "pnpm-lock.yaml" || base == "gradle.lockfile" || base == "buildscript-gradle.lockfile" || base == "packages.lock.json" || base == "Gemfile.lock" || base == "Cargo.lock" || base == "composer.lock" || base == "pylock.toml" ||
+	return isCondaInventory(filename) || isComposerInventory(filename) || isLegacyGradleLockfile(filename) || base == "bun.lock" || base == "deno.lock" || strings.HasSuffix(base, ".deps.json") || base == "pubspec.lock" || base == "poetry.lock" || base == "Package.resolved" || base == "yarn.lock" || base == "Pipfile.lock" || base == "uv.lock" || base == "requirements.txt" || base == "pnpm-lock.yaml" || base == "gradle.lockfile" || base == "buildscript-gradle.lockfile" || base == "packages.lock.json" || base == "Gemfile.lock" || base == "Cargo.lock" || base == "composer.lock" || base == "pylock.toml" ||
 		(strings.HasPrefix(base, "pylock.") && strings.HasSuffix(base, ".toml"))
 }
 
 func additionalPackages(filename string, data []byte) ([]Package, error) {
 	base := path.Base(filename)
 	var packages []Package
+	if isLegacyGradleLockfile(filename) {
+		return gradlePackages(filename, data)
+	}
 	if isComposerInventory(filename) {
 		return composerPackages(filename, data, true)
 	}

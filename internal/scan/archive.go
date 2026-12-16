@@ -22,6 +22,32 @@ type nestedArchiveBudget struct {
 	expanded uint64
 }
 
+func treeFileLimit(name string) int64 {
+	if isNestedPackageArchive(name) {
+		return maxNestedArchiveBytes
+	}
+	return fileLimit(name)
+}
+
+// scanFile applies a shared archive budget to a set of files.
+func (budget *nestedArchiveBudget) scanFile(ctx context.Context, name string, data []byte, oversized bool, result *Result) error {
+	if oversized || !isNestedPackageArchive(name) {
+		return analyzeFile(ctx, name, data, oversized, result)
+	}
+	// Charge the outer member too, as walkArchive already does for nested members.
+	if uint64(len(data)) > budget.expanded {
+		return errors.New("package archives exceed the shared scan budget")
+	}
+	budget.expanded -= uint64(len(data))
+	if err := analyzeArchiveMember(ctx, name, name, data, true, 0, &budget.entries, &budget.expanded, result); err != nil {
+		return err
+	}
+	if recordCount(*result) > maxResultRecords {
+		return errors.New("scan results exceed the record limit")
+	}
+	return nil
+}
+
 // Archive scans supported package and archive formats without extracting them.
 func Archive(ctx context.Context, filename string) (Result, error) {
 	lower := strings.ToLower(filename)
@@ -175,7 +201,7 @@ func analyzeArchiveMember(ctx context.Context, name, location string, data []byt
 
 func isNestedPackageArchive(filename string) bool {
 	switch strings.ToLower(path.Ext(filename)) {
-	case ".jar", ".war", ".ear", ".whl", ".nupkg", ".snupkg":
+	case ".jar", ".war", ".ear", ".aar", ".whl", ".nupkg", ".snupkg":
 		return true
 	default:
 		return false
@@ -183,7 +209,14 @@ func isNestedPackageArchive(filename string) bool {
 }
 
 func mavenArchiveIdentity(filename string, data []byte) (Package, bool) {
-	parts := strings.Split(strings.TrimPrefix(filename, "WEB-INF/classes/"), "/")
+	metadataPath := filename
+	for _, prefix := range []string{"WEB-INF/classes/", "BOOT-INF/classes/"} {
+		if relative, found := strings.CutPrefix(filename, prefix); found {
+			metadataPath = relative
+			break
+		}
+	}
+	parts := strings.Split(metadataPath, "/")
 	if len(parts) != 5 || parts[0] != "META-INF" || parts[1] != "maven" || parts[4] != "pom.properties" ||
 		!mavenCoordinate.MatchString(parts[2]) || !mavenCoordinate.MatchString(parts[3]) || len(data) > 16384 {
 		return Package{}, false
