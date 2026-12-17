@@ -99,9 +99,15 @@ func nugetAssetsPackages(filename string, data []byte) ([]Package, error) {
 	var assets struct {
 		Version   int
 		Libraries map[string]struct{ Type string }
+		Logs      []struct{ Level string }
 	}
 	if json.Unmarshal(data, &assets) != nil || assets.Version != 3 || assets.Libraries == nil {
 		return nil, errors.New("invalid or unsupported NuGet restore assets file")
+	}
+	for _, diagnostic := range assets.Logs {
+		if strings.EqualFold(diagnostic.Level, "error") {
+			return nil, errors.New("NuGet restore assets contain restore errors")
+		}
 	}
 	var packages []Package
 	seen := make(map[Package]bool)

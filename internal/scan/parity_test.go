@@ -202,7 +202,7 @@ func TestGitPNPMWorkspaceSnapshots(t *testing.T) {
 
 func TestNuGetRestoreAssetsInventory(t *testing.T) {
 	const name = "obj/project.assets.json"
-	const assets = `{"version":3,"targets":{"net8.0":{},"net9.0":{}},"libraries":{
+	const assets = `{"version":3,"logs":[{"level":"Warning","code":"NU1901"}],"targets":{"net8.0":{},"net9.0":{}},"libraries":{
 		"Fixture.Package/1.02.3.0":{"type":"package"},
 		"fixture.package/1.2.3":{"type":"package"},
 		"Other.Dependency/2.0.0-beta.2":{"type":"package"},
@@ -228,6 +228,10 @@ func TestNuGetRestoreAssetsInventory(t *testing.T) {
 	}
 	if _, err := additionalPackages(name, []byte(`{"version":3,"libraries":{"bad/1.0.0/extra":{"type":"package"}}}`)); err == nil {
 		t.Fatal("accepted a malformed package coordinate")
+	}
+	if _, err := additionalPackages(name, []byte(`{"version":3,"libraries":{},"logs":[{"code":"NU1101","level":"Error","message":"private feed URL"}]}`)); err == nil ||
+		!strings.Contains(err.Error(), "restore errors") || strings.Contains(err.Error(), "private feed URL") {
+		t.Fatalf("unexpected failed-restore result: %v", err)
 	}
 }
 
