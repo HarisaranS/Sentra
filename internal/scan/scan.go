@@ -80,7 +80,7 @@ func RootFS(ctx context.Context, root string) (Result, error) {
 	return walkDirectory(ctx, root, true, false)
 }
 
-// Infrastructure scans Kubernetes manifests and Terraform JSON plans in a directory.
+// Infrastructure scans supported configuration files or directories.
 func Infrastructure(ctx context.Context, root string) (Result, error) {
 	return walkDirectory(ctx, root, false, true)
 }
@@ -95,8 +95,15 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 	if err != nil {
 		return Result{}, err
 	}
+	relativeTo := root
 	if !info.IsDir() {
-		return Result{}, errors.New("scan target must be a directory")
+		if !configurationOnly {
+			return Result{}, errors.New("scan target must be a directory")
+		}
+		if !info.Mode().IsRegular() || !iacSourcePath(root) {
+			return Result{}, errors.New("IaC target must be a directory or a regular .tf, .json, .yaml, or .yml file")
+		}
+		relativeTo = filepath.Dir(root)
 	}
 	err = filepath.WalkDir(root, func(filename string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -114,7 +121,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		relative, err := filepath.Rel(root, filename)
+		relative, err := filepath.Rel(relativeTo, filename)
 		if err != nil {
 			return err
 		}
@@ -130,11 +137,8 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			}
 
 		}
-		if configurationOnly {
-			extension := path.Ext(relative)
-			if extension != ".json" && extension != ".yaml" && extension != ".yml" && extension != ".tf" {
-				return nil
-			}
+		if configurationOnly && !iacSourcePath(relative) {
+			return nil
 		}
 		limit := treeFileLimit(relative)
 		if configurationOnly {
@@ -207,6 +211,9 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 	if err != nil {
 		return Result{}, err
 	}
+	if configurationOnly {
+		return result, nil
+	}
 	if inventoryOS {
 		if err := osMetadata.addTo(ctx, &result); err != nil {
 			return Result{}, err
@@ -222,6 +229,15 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		}
 	}
 	return result, nil
+}
+
+func iacSourcePath(filename string) bool {
+	switch path.Ext(filename) {
+	case ".json", ".yaml", ".yml", ".tf":
+		return true
+	default:
+		return false
+	}
 }
 
 func isNPMLock(filename string) bool {

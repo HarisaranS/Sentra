@@ -48,17 +48,18 @@ func TestBlueprintScannerParity(t *testing.T) {
 	}
 
 	for _, target := range []struct {
-		name, input                        string
+		name, command, input               string
 		packages, misconfiguration, secret bool
 	}{
-		{"fs", root, true, true, true},
-		{"rootfs", root, true, true, true},
-		{"image", image, true, true, true},
-		{"archive", archive, true, true, true},
-		{"repo", root, true, true, true},
-		{"kubernetes", podFile, false, true, false},
-		{"iac", root, false, true, false},
-		{"sbom", bom, true, false, false},
+		{"fs", "fs", root, true, true, true},
+		{"rootfs", "rootfs", root, true, true, true},
+		{"image", "image", image, true, true, true},
+		{"archive", "archive", archive, true, true, true},
+		{"repo", "repo", root, true, true, true},
+		{"kubernetes", "kubernetes", podFile, false, true, false},
+		{"iac", "iac", root, false, true, false},
+		{"iac-file", "iac", podFile, false, true, false},
+		{"sbom", "sbom", bom, true, false, false},
 	} {
 		t.Run(target.name, func(t *testing.T) {
 			if target.name == "repo" {
@@ -73,7 +74,7 @@ func TestBlueprintScannerParity(t *testing.T) {
 					}
 				}
 			}
-			args := []string{target.name, "--format", "json", "--db", db}
+			args := []string{target.command, "--format", "json", "--db", db}
 			if target.secret {
 				args = append(args, "--secret-rules", rules)
 			}
@@ -98,6 +99,21 @@ func TestBlueprintScannerParity(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("terraform file", func(t *testing.T) {
+		file := testFile(t, fixtures, "main.tf", []byte(`resource "aws_ebs_encryption_by_default" "demo" {
+			enabled = false
+		}`))
+		result := readReport(t, scanCLI(t, 1, "iac", "--format", "json", "--fail-on-misconfig", file))
+		if len(result.Misconfigurations) != 1 || result.Misconfigurations[0].Rule != "terraform-ebs-default-encryption-disabled" ||
+			result.Misconfigurations[0].Path != "main.tf" || result.Misconfigurations[0].Control == nil {
+			t.Fatalf("want mapped Terraform finding scoped to main.tf: %+v", result.Misconfigurations)
+		}
+		invalid := testFile(t, fixtures, "unsupported.txt", nil)
+		if report := scanCLI(t, 2, "iac", "--format", "json", invalid); len(report) != 0 {
+			t.Fatalf("unsupported IaC target produced a report: %s", report)
+		}
+	})
 
 	t.Run("formats", func(t *testing.T) {
 		for format, marker := range map[string]string{"table": "demo", "json": "schema_version", "sarif": "2.1.0", "cyclonedx": "CycloneDX", "spdx": "SPDX-2.3", "template": "demo@1.0.0"} {

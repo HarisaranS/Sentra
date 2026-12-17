@@ -42,6 +42,7 @@ Output formats are `table`, `json`, `sarif`, `cyclonedx`, and `spdx`. SPDX 2.3 J
 ```sh
 ./sentra repo --ref HEAD --format json ./repository
 ./sentra iac --fail-on-misconfig ./manifests
+./sentra iac --fail-on-misconfig ./infra/main.tf
 ./sentra fs --format template --template-file ./report.tmpl ./project
 ```
 
