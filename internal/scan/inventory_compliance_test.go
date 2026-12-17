@@ -485,7 +485,7 @@ func TestLoadBalancerCompliance(t *testing.T) {
 				t.Fatal(err)
 			}
 			MapIaCControls(&result)
-			want := 3
+			want := 4
 			if name == "template.json" {
 				want = 4
 			}
@@ -531,6 +531,51 @@ func TestTerraformALBAccessLogging(t *testing.T) {
 			finding := result.Misconfigurations[0]
 			if finding.Control == nil || finding.Control.Control != "ELB.5" || !strings.HasSuffix(finding.Pointer, "/access_logs/0/enabled") {
 				t.Fatalf("unexpected finding: %+v", finding)
+			}
+		})
+	}
+}
+
+func TestMissingAndClassicLoadBalancerLogging(t *testing.T) {
+	fixtures := map[string]string{
+		"main.tf": `resource "aws_lb" "missing" {}
+resource "aws_elb" "missing" {}
+resource "aws_elb" "off" {
+  access_logs { enabled = false }
+}
+resource "aws_elb" "default_enabled" {
+  access_logs { bucket = "logs" }
+}
+resource "aws_lb" "unknown" {
+  dynamic "access_logs" {
+    for_each = var.logs
+    content { enabled = true }
+  }
+}
+resource "aws_lb" "network" { load_balancer_type = "network" }`,
+		"template.json": `{"Resources":{
+		  "Alb":{"Type":"AWS::ElasticLoadBalancingV2::LoadBalancer","Properties":{"LoadBalancerAttributes":[]}},
+		  "Classic":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer"},
+		  "ClassicOff":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer","Properties":{"AccessLoggingPolicy":{"Enabled":false}}},
+		  "ClassicOn":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer","Properties":{"AccessLoggingPolicy":{"Enabled":true}}},
+		  "ClassicUnknown":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer","Properties":{"AccessLoggingPolicy":{"Ref":"Policy"}}},
+		  "AlbUnknown":{"Type":"AWS::ElasticLoadBalancingV2::LoadBalancer","Properties":{"LoadBalancerAttributes":{"Ref":"Attributes"}}}
+		}}`,
+	}
+	for name, raw := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != 3 {
+				t.Fatalf("expected three ELB.5 findings: %+v", result.Misconfigurations)
+			}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || finding.Control.Control != "ELB.5" {
+					t.Fatalf("unexpected control: %+v", finding)
+				}
 			}
 		})
 	}

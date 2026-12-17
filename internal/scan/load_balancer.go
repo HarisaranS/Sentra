@@ -36,7 +36,10 @@ func appendLoadBalancerChecks(result *Result, source, filename, prefix string, d
 			if !application || !disabled {
 				continue
 			}
-			id, message = "elb-access-logs-disabled", "The application load balancer explicitly disables S3 access logging."
+			if err := appendAccessLoggingFinding(result, source, filename, prefix+flag.path, document); err != nil {
+				return err
+			}
+			continue
 		case "routing.http.desync_mitigation_mode":
 			if !application || literal != "monitor" {
 				continue
@@ -53,5 +56,16 @@ func appendLoadBalancerChecks(result *Result, source, filename, prefix string, d
 			Severity: "medium", Message: message,
 		})
 	}
+	return nil
+}
+
+func appendAccessLoggingFinding(result *Result, source, filename, pointer string, document int) error {
+	if recordCount(*result) >= maxResultRecords {
+		return errors.New("load balancer findings exceed the record limit")
+	}
+	result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+		Rule: source + "-elb-access-logs-disabled", Path: filename, Document: document, Pointer: pointer,
+		Severity: "medium", Message: "Access logging is disabled or missing in the load balancer configuration.",
+	})
 	return nil
 }

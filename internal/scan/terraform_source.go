@@ -33,7 +33,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		kind, name := block.Labels[0], block.Labels[1]
 		rules := literalBooleanRules[kind]
 		contextFields := terraformContextFields[kind]
-		if len(rules) == 0 && len(contextFields) == 0 && kind != "aws_instance" {
+		if len(rules) == 0 && len(contextFields) == 0 && kind != "aws_instance" && kind != "aws_elb" {
 			continue
 		}
 		schema := &hcl.BodySchema{}
@@ -43,8 +43,8 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		for _, property := range contextFields {
 			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: property})
 		}
-		if kind == "aws_lb" || kind == "aws_alb" {
-			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "access_logs"}}
+		if kind == "aws_lb" || kind == "aws_alb" || kind == "aws_elb" {
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "access_logs"}, {Type: "dynamic", LabelNames: []string{"name"}}}
 		}
 		if kind == "aws_instance" {
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
@@ -83,19 +83,31 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 				return err
 			}
 		}
-		for index, logs := range content.Blocks {
-			if logs.Type != "access_logs" {
-				continue
+		if kind == "aws_elb" || ((kind == "aws_lb" || kind == "aws_alb") && defaultOrString(properties["load_balancer_type"], "application")) {
+			hasLogs := false
+			for index, logs := range content.Blocks {
+				if logs.Type == "dynamic" && logs.Labels[0] == "access_logs" {
+					hasLogs = true
+				}
+				if logs.Type != "access_logs" {
+					continue
+				}
+				hasLogs = true
+				fields, _, diagnostics := logs.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "enabled"}}})
+				if diagnostics.HasErrors() {
+					return fmt.Errorf("%q: invalid Terraform access_logs block at line %d", filename, diagnosticLine(diagnostics))
+				}
+				if attribute := fields.Attributes["enabled"]; attribute != nil {
+					span := attribute.Expr.Range()
+					if bytes.Equal(bytes.TrimSpace(raw[span.Start.Byte:span.End.Byte]), []byte("false")) {
+						if err := appendAccessLoggingFinding(result, "terraform", filename, fmt.Sprintf("%s/access_logs/%d/enabled", pointer, index), 0); err != nil {
+							return err
+						}
+					}
+				}
 			}
-			fields, _, diagnostics := logs.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "enabled"}}})
-			if diagnostics.HasErrors() {
-				return fmt.Errorf("%q: invalid Terraform access_logs block at line %d", filename, diagnosticLine(diagnostics))
-			}
-			if attribute := fields.Attributes["enabled"]; attribute != nil {
-				span := attribute.Expr.Range()
-				flag := loadBalancerFlag{fmt.Sprintf("access_logs/%d/enabled", index), "access_logs.s3.enabled", raw[span.Start.Byte:span.End.Byte]}
-				if err := appendLoadBalancerChecks(result, "terraform", filename, pointer+"/", 0,
-					defaultOrString(properties["load_balancer_type"], "application"), []loadBalancerFlag{flag}); err != nil {
+			if !hasLogs {
+				if err := appendAccessLoggingFinding(result, "terraform", filename, pointer+"/access_logs", 0); err != nil {
 					return err
 				}
 			}

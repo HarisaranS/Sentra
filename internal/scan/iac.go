@@ -231,15 +231,23 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 			}); err != nil {
 			return err
 		}
+	}
+	if kind == "aws_elb" || ((kind == "aws_lb" || kind == "aws_alb") && defaultOrString(properties["load_balancer_type"], "application")) {
 		var accessLogs []struct {
 			Enabled json.RawMessage `json:"enabled"`
 		}
-		if json.Unmarshal(properties["access_logs"], &accessLogs) == nil {
-			for index, logs := range accessLogs {
-				flag := loadBalancerFlag{fmt.Sprintf("access_logs/%d/enabled", index), "access_logs.s3.enabled", logs.Enabled}
-				if err := appendLoadBalancerChecks(result, "terraform", filename, pointer+"/", 0,
-					defaultOrString(properties["load_balancer_type"], "application"), []loadBalancerFlag{flag}); err != nil {
+		raw := bytes.TrimSpace(properties["access_logs"])
+		if len(raw) > 0 && raw[0] == '[' && json.Unmarshal(raw, &accessLogs) == nil {
+			if len(accessLogs) == 0 {
+				if err := appendAccessLoggingFinding(result, "terraform", filename, pointer+"/access_logs", 0); err != nil {
 					return err
+				}
+			}
+			for index, logs := range accessLogs {
+				if bytes.Equal(bytes.TrimSpace(logs.Enabled), []byte("false")) {
+					if err := appendAccessLoggingFinding(result, "terraform", filename, fmt.Sprintf("%s/access_logs/%d/enabled", pointer, index), 0); err != nil {
+						return err
+					}
 				}
 			}
 		}

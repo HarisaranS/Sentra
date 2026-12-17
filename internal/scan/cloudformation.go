@@ -84,21 +84,49 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		resource := template.Resources[name]
 		properties := resource.Properties
 		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
+		if resource.Type == "AWS::ElasticLoadBalancing::LoadBalancer" {
+			raw, present := properties["AccessLoggingPolicy"]
+			var policy struct {
+				Enabled json.RawMessage `json:"Enabled"`
+			}
+			location := pointer + "AccessLoggingPolicy"
+			disabled := !present
+			if present && json.Unmarshal(raw, &policy) == nil && bytes.Equal(bytes.TrimSpace(policy.Enabled), []byte("false")) {
+				disabled = true
+				location += "/Enabled"
+			}
+			if disabled {
+				if err := appendAccessLoggingFinding(result, "cloudformation", filename, location, document); err != nil {
+					return err
+				}
+			}
+		}
 		if resource.Type == "AWS::ElasticLoadBalancingV2::LoadBalancer" {
 			var attributes []struct {
 				Key   string          `json:"Key"`
 				Value json.RawMessage `json:"Value"`
 			}
-			if json.Unmarshal(properties["LoadBalancerAttributes"], &attributes) == nil {
+			raw, present := properties["LoadBalancerAttributes"]
+			application := defaultOrString(properties["Type"], "application")
+			if !present || json.Unmarshal(raw, &attributes) == nil && attributes != nil {
+				missing := true
 				flags := make([]loadBalancerFlag, 0, len(attributes))
 				for index, attribute := range attributes {
+					if attribute.Key == "" || attribute.Key == "access_logs.s3.enabled" {
+						missing = false
+					}
 					flags = append(flags, loadBalancerFlag{
 						fmt.Sprintf("LoadBalancerAttributes/%d/Value", index), attribute.Key, attribute.Value,
 					})
 				}
 				if err := appendLoadBalancerChecks(result, "cloudformation", filename, pointer, document,
-					defaultOrString(properties["Type"], "application"), flags); err != nil {
+					application, flags); err != nil {
 					return err
+				}
+				if application && missing {
+					if err := appendAccessLoggingFinding(result, "cloudformation", filename, pointer+"LoadBalancerAttributes", document); err != nil {
+						return err
+					}
 				}
 			}
 		}
