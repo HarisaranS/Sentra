@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -47,7 +49,7 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 		return Result{}, errors.New("Git diff exceeds the size limit")
 	}
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
-	npmChanged := false
+	var npmChanged, nugetChanged bool
 	for len(diff) > 0 {
 		header, remainder, ok := bytes.Cut(diff, []byte{0})
 		nameBytes, remainder, complete := bytes.Cut(remainder, []byte{0})
@@ -57,9 +59,8 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 			return Result{}, errors.New("invalid Git diff metadata")
 		}
 		name := string(nameBytes)
-		if isNPMTreeMetadata(name) {
-			npmChanged = true
-		}
+		npmChanged = npmChanged || isNPMTreeMetadata(name)
+		nugetChanged = nugetChanged || isGitNuGetMetadata(name)
 		if !regularGitMode(fields[1]) || excludedPath(name) {
 			continue
 		}
@@ -71,7 +72,7 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 			return Result{}, err
 		}
 	}
-	if npmChanged {
+	if npmChanged || nugetChanged {
 		staged := len(revisions) == 1 && revisions[0] == "--cached"
 		listArgs := []string{"ls-files", "--stage", "-z"}
 		if !staged {
@@ -93,25 +94,27 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 				return Result{}, errors.New("Git index changed during the scan")
 			}
 		}
-		var npm npmTreeMetadata
+		var metadata osInventoryMetadata
 		err = visitGitSnapshot(tree, staged, func(name, id string) error {
-			if !isNPMTreeMetadata(name) {
+			npm := npmChanged && isNPMTreeMetadata(name)
+			nuget := nugetChanged && isGitNuGetMetadata(name)
+			if !npm && !nuget {
 				return nil
 			}
 			data, oversized, err := gitOutput(ctx, root, fileLimit(name), "cat-file", "blob", id)
 			if err != nil {
-				return fmt.Errorf("read Git npm metadata %q: %w", name, err)
+				return fmt.Errorf("read Git package metadata %q: %w", name, err)
 			}
 			if oversized {
 				result.SkippedLarge++
 				return nil
 			}
-			return npm.store(name, data)
+			return storeGitPackageMetadata(&metadata, name, data, npm, nuget)
 		})
 		if err != nil {
 			return Result{}, err
 		}
-		if err := npm.addTo(ctx, &result); err != nil {
+		if err := addGitPackageMetadata(ctx, &result, &metadata); err != nil {
 			return Result{}, err
 		}
 	}
@@ -172,9 +175,10 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 	}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
-	var npm npmTreeMetadata
+	var metadata osInventoryMetadata
 	err = visitGitSnapshot(tree, false, func(name, id string) error {
 		npmMetadata := isNPMTreeMetadata(name)
+		nugetMetadata := isGitNuGetMetadata(name)
 		if !npmMetadata && excludedPath(name) {
 			return nil
 		}
@@ -182,8 +186,8 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 		if err != nil {
 			return fmt.Errorf("committed file %q: %w", name, err)
 		}
-		if npmMetadata && !oversized {
-			if err := npm.store(name, data); err != nil {
+		if !oversized && (npmMetadata || nugetMetadata) {
+			if err := storeGitPackageMetadata(&metadata, name, data, npmMetadata, nugetMetadata); err != nil {
 				return err
 			}
 			if installedNPMName(name) != "" {
@@ -195,10 +199,34 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if err := npm.addTo(ctx, &result); err != nil {
+	if err := addGitPackageMetadata(ctx, &result, &metadata); err != nil {
 		return Result{}, err
 	}
 	return result, nil
+}
+
+func isGitNuGetMetadata(name string) bool {
+	return !excludedPath(name) && (isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name))
+}
+
+func storeGitPackageMetadata(metadata *osInventoryMetadata, name string, data []byte, npm, nuget bool) error {
+	if npm {
+		if err := metadata.npm.store(name, data); err != nil {
+			return err
+		}
+	}
+	if nuget {
+		return metadata.store(name, data)
+	}
+	return nil
+}
+
+func addGitPackageMetadata(ctx context.Context, result *Result, metadata *osInventoryMetadata) error {
+	if err := metadata.npm.addTo(ctx, result); err != nil {
+		return err
+	}
+	return addNuGetCacheInventory(ctx, result, func(name string) []byte { return metadata.files[name] },
+		slices.Sorted(maps.Keys(metadata.files)))
 }
 
 func regularGitMode(mode string) bool {

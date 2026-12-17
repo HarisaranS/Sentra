@@ -422,3 +422,61 @@ G=/two
 		t.Fatalf("unexpected literal guest assignments: %+v", values)
 	}
 }
+
+func TestGitNuGetCacheUsesSelectedEnvironment(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires Git")
+	}
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+			"-c", "commit.gpgsign=false"}, args...)...)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	write := func(name, content string) {
+		t.Helper()
+		filename := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const manifest = "cache/fixture/1.2.3/fixture.nuspec"
+	git("init", "-q")
+	write("NuGet.Config", `<configuration><config><add key="globalPackagesFolder" value="%CACHE_ROOT%"/></config></configuration>`)
+	write("etc/environment", "CACHE_ROOT=/old\n")
+	write("cache/fixture/1.2.3/.nupkg.metadata", `{"version":2}`)
+	write(manifest, `<package><metadata><id>Fixture</id><version>1.2.3</version></metadata></package>`)
+	git("add", "-f", ".")
+	git("commit", "-qm", "base")
+
+	write("etc/environment", "CACHE_ROOT=/cache\n")
+	git("add", "etc/environment")
+	write("etc/environment", "CACHE_ROOT=/unstaged\n")
+	write(manifest, `<package><metadata><id>Fixture</id><version>9.9.9</version></metadata></package>`)
+	t.Setenv("CACHE_ROOT", "/host")
+
+	check := func(result Result, err error) {
+		t.Helper()
+		if err != nil || !slices.Equal(result.NuGetCacheRoots, []string{"cache"}) ||
+			len(result.Packages) != 1 || result.Packages[0].Source != manifest || result.Packages[0].Version != "1.2.3" {
+			t.Fatalf("unexpected snapshot inventory: %+v, %v", result, err)
+		}
+	}
+	ctx := context.Background()
+	check(Staged(ctx, root))
+	git("commit", "-qm", "select cache")
+	check(Repository(ctx, root, "HEAD"))
+	check(Changes(ctx, root, "HEAD^", "HEAD"))
+
+	git("rm", "-f", "--cached", "etc/environment")
+	result, err := Staged(ctx, root)
+	if err != nil || len(result.NuGetCacheRoots) != 0 || len(result.Packages) != 1 {
+		t.Fatalf("staged deletion should clear the configured root only: %+v, %v", result, err)
+	}
+}
