@@ -187,6 +187,20 @@ func TestOpenVEXSBOMSubcomponents(t *testing.T) {
 	const xmlComponents = `<components><component bom-ref="demo"><purl>pkg:npm/demo@1.0.0</purl></component></components>`
 	const xmlDirect = `<dependencies><dependency ref="app"><dependency ref="demo"/></dependency></dependencies>`
 
+	const spdxDescribes = `{"spdxElementId":"SPDXRef-DOCUMENT","relationshipType":"DESCRIBES","relatedSpdxElement":"SPDXRef-App"}`
+	const spdxDependsOn = `{"spdxElementId":"SPDXRef-App","relationshipType":"DEPENDS_ON","relatedSpdxElement":"SPDXRef-Demo"}`
+	spdxBOM := func(relationships string) string {
+		return `{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","packages":[
+			{"SPDXID":"SPDXRef-App","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:npm/app@2.0.0"}]},
+			{"SPDXID":"SPDXRef-Demo","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:npm/demo@1.0.0"}]}
+		],"relationships":[` + relationships + `]}`
+	}
+
+	const spdxTag = "SPDXVersion: SPDX-2.3\nSPDXID: SPDXRef-DOCUMENT\n" +
+		"PackageName: app\nSPDXID: SPDXRef-App\nExternalRef: PACKAGE-MANAGER purl pkg:npm/app@2.0.0\n" +
+		"PackageName: demo\nSPDXID: SPDXRef-Demo\nExternalRef: PACKAGE-MANAGER purl pkg:npm/demo@1.0.0\n" +
+		"Relationship: SPDXRef-DOCUMENT DESCRIBES SPDXRef-App\n"
+
 	for _, tc := range []struct {
 		name, body string
 		applied    bool
@@ -210,11 +224,22 @@ func TestOpenVEXSBOMSubcomponents(t *testing.T) {
 		{"xml foreign dependency", xmlHeader + xmlParent + xmlComponents + strings.Replace(xmlDirect, "<dependency ref=\"demo\"/>", "<other:dependency ref=\"demo\"/>", 1) + "</bom>", false},
 		{"xml duplicate product PURL", xmlHeader + strings.Replace(xmlParent, "</purl>", "</purl><purl>pkg:npm/app@2.0.0</purl>", 1) + xmlComponents + xmlDirect + "</bom>", false},
 		{"xml duplicate edge table", xmlHeader + xmlParent + xmlComponents + xmlDirect + xmlDirect + "</bom>", false},
+		{"spdx describes and depends on", spdxBOM(spdxDescribes + "," + spdxDependsOn), true},
+		{"spdx described by and dependency of", spdxBOM(`{"spdxElementId":"SPDXRef-App","relationshipType":"DESCRIBED_BY","relatedSpdxElement":"SPDXRef-DOCUMENT"},{"spdxElementId":"SPDXRef-Demo","relationshipType":"DEPENDENCY_OF","relatedSpdxElement":"SPDXRef-App"}`), true},
+		{"spdx multiple subjects", spdxBOM(spdxDescribes + "," + spdxDependsOn + `,{"spdxElementId":"SPDXRef-DOCUMENT","relationshipType":"DESCRIBES","relatedSpdxElement":"SPDXRef-Demo"}`), false},
+		{"spdx unrelated", spdxBOM(spdxDescribes + "," + strings.Replace(spdxDependsOn, "DEPENDS_ON", "CONTAINS", 1)), false},
+		{"spdx tag value", spdxTag + "Relationship: SPDXRef-App DEPENDS_ON SPDXRef-Demo\n", true},
+		{"spdx tag value wrong direction", spdxTag + "Relationship: SPDXRef-Demo DEPENDS_ON SPDXRef-App\n", false},
+		{"spdx tag value ambiguous ID", spdxTag + "SPDXID: SPDXRef-Other\nRelationship: SPDXRef-App DEPENDS_ON SPDXRef-Other\n", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name, content := "bom.json", header+tc.body+"}"
 			if strings.HasPrefix(tc.body, "<") {
 				name, content = "bom.xml", tc.body
+			} else if strings.HasPrefix(tc.body, "{") {
+				content = tc.body
+			} else if strings.HasPrefix(tc.body, "SPDXVersion:") {
+				name, content = "bom.spdx", tc.body
 			}
 			bom := testFile(t, t.TempDir(), name, []byte(content))
 			var stdout, stderr bytes.Buffer

@@ -41,7 +41,7 @@ func SBOM(filename string) (Result, error) {
 	case len(body) > 0 && body[0] == '<':
 		components, scope, err = xmlSBOMComponents(body)
 	default:
-		components, err = spdxTagComponents(body)
+		components, scope, err = spdxTagComponents(body)
 	}
 	if err != nil {
 		return Result{}, err
@@ -93,9 +93,13 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 		Metadata   struct {
 			Component bomComponent `json:"component"`
 		} `json:"metadata"`
-		Dependencies []bomDependency `json:"dependencies"`
-		SPDXVersion  string          `json:"spdxVersion"`
-		Packages     []struct {
+		Dependencies      []bomDependency    `json:"dependencies"`
+		SPDXVersion       string             `json:"spdxVersion"`
+		SPDXID            string             `json:"SPDXID"`
+		DocumentDescribes []string           `json:"documentDescribes"`
+		Relationships     []spdxRelationship `json:"relationships"`
+		Packages          []struct {
+			ID              string `json:"SPDXID"`
 			LicenseDeclared string `json:"licenseDeclared"`
 			Refs            []struct {
 				Category string `json:"referenceCategory"`
@@ -129,15 +133,22 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 					identity.add(ref.Locator)
 				}
 			}
-			document.Components = append(document.Components, identity.component())
+			component := identity.component()
+			component.Ref = pkg.ID
+			document.Components = append(document.Components, component)
 		}
+		var scope *sbomVEXScope
+		if len(document.Relationships) > 0 && evidence.ValidateUniqueJSON(raw) == nil {
+			scope = spdxVEXScope(document.SPDXID, document.DocumentDescribes, document.Components, document.Relationships)
+		}
+		return document.Components, scope, nil
 	default:
 		return nil, nil, errors.New("expected CycloneDX or SPDX 2.2/2.3 SBOM")
 	}
-	return document.Components, nil, nil
 }
 
 type spdxPackageIdentity struct {
+	ref        string
 	purl       string
 	license    string
 	pkg        Package
@@ -161,15 +172,18 @@ func (identity *spdxPackageIdentity) add(locator string) {
 
 func (identity spdxPackageIdentity) component() bomComponent {
 	if identity.conflicted {
-		return bomComponent{}
+		return bomComponent{Ref: identity.ref}
 	}
-	return bomComponent{PURL: identity.purl, declaredLicense: identity.license}
+	return bomComponent{Ref: identity.ref, PURL: identity.purl, declaredLicense: identity.license}
 }
 
-func spdxTagComponents(raw []byte) ([]bomComponent, error) {
+func spdxTagComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 	var components []bomComponent
 	var identity spdxPackageIdentity
-	var versionSeen, inPackage, inText bool
+	var relationships []spdxRelationship
+	var documentID string
+	var versionSeen, inPackage, inText, elementSeen bool
+	scopeValid := true
 	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
 		line = bytes.TrimSpace(line)
 		if inText {
@@ -181,12 +195,12 @@ func spdxTagComponents(raw []byte) ([]bomComponent, error) {
 		}
 		tag, value, ok := bytes.Cut(line, []byte{':'})
 		if !ok {
-			return nil, errors.New("invalid SPDX tag-value line")
+			return nil, nil, errors.New("invalid SPDX tag-value line")
 		}
 		value = bytes.TrimSpace(value)
 		if !versionSeen {
 			if string(tag) != "SPDXVersion" || string(value) != "SPDX-2.2" && string(value) != "SPDX-2.3" {
-				return nil, errors.New("expected SPDX 2.2 or 2.3 tag-value document header")
+				return nil, nil, errors.New("expected SPDX 2.2 or 2.3 tag-value document header")
 			}
 			versionSeen = true
 			continue
@@ -197,16 +211,36 @@ func spdxTagComponents(raw []byte) ([]bomComponent, error) {
 		}
 		switch string(tag) {
 		case "SPDXVersion":
-			return nil, errors.New("unexpected duplicate SPDX version")
+			return nil, nil, errors.New("unexpected duplicate SPDX version")
 		case "PackageName", "FileName", "SnippetSPDXID", "LicenseID":
 			if inPackage {
 				if len(components) >= maxResultRecords {
-					return nil, errors.New("SPDX tag-value exceeds the package record limit")
+					return nil, nil, errors.New("SPDX tag-value exceeds the package record limit")
 				}
 				components = append(components, identity.component())
 			}
 			identity = spdxPackageIdentity{}
 			inPackage = string(tag) == "PackageName"
+			elementSeen = true
+		case "SPDXID":
+			if inPackage {
+				scopeValid = scopeValid && identity.ref == ""
+				identity.ref = string(value)
+			} else if !elementSeen {
+				scopeValid = scopeValid && documentID == ""
+				documentID = string(value)
+			}
+		case "Relationship":
+			if scopeValid {
+				fields := bytes.Fields(value)
+				if len(fields) != 3 || len(relationships) == maxResultRecords {
+					scopeValid = false
+				} else {
+					relationships = append(relationships, spdxRelationship{
+						From: string(fields[0]), Type: string(fields[1]), To: string(fields[2]),
+					})
+				}
+			}
 		case "PackageLicenseDeclared":
 			if inPackage {
 				identity.license = string(value)
@@ -221,15 +255,19 @@ func spdxTagComponents(raw []byte) ([]bomComponent, error) {
 		}
 	}
 	if !versionSeen || inText {
-		return nil, errors.New("incomplete SPDX tag-value document")
+		return nil, nil, errors.New("incomplete SPDX tag-value document")
 	}
 	if inPackage {
 		if len(components) >= maxResultRecords {
-			return nil, errors.New("SPDX tag-value exceeds the package record limit")
+			return nil, nil, errors.New("SPDX tag-value exceeds the package record limit")
 		}
 		components = append(components, identity.component())
 	}
-	return components, nil
+	var scope *sbomVEXScope
+	if scopeValid && len(relationships) > 0 {
+		scope = spdxVEXScope(documentID, nil, components, relationships)
+	}
+	return components, scope, nil
 }
 
 type bomComponent struct {

@@ -82,3 +82,51 @@ func buildSBOMVEXScope(root bomComponent, inventory []bomComponent, dependencies
 func sbomVEXIdentity(component bomComponent) (Package, bool) {
 	return (vexProduct{ID: component.PURL}).packageIdentity()
 }
+
+type spdxRelationship struct {
+	From string `json:"spdxElementId"`
+	Type string `json:"relationshipType"`
+	To   string `json:"relatedSpdxElement"`
+}
+
+func spdxVEXScope(documentID string, described []string, components []bomComponent, relationships []spdxRelationship) *sbomVEXScope {
+	if documentID != "SPDXRef-DOCUMENT" || len(relationships) > maxResultRecords {
+		return nil
+	}
+	subjects := make(map[string]bool)
+	for _, ref := range described {
+		subjects[ref] = true
+	}
+	edges := make(map[string][]string)
+	for _, relationship := range relationships {
+		switch relationship.Type {
+		case "DESCRIBES":
+			if relationship.From == documentID {
+				subjects[relationship.To] = true
+			}
+		case "DESCRIBED_BY":
+			if relationship.To == documentID {
+				subjects[relationship.From] = true
+			}
+		case "DEPENDS_ON":
+			edges[relationship.From] = append(edges[relationship.From], relationship.To)
+		case "DEPENDENCY_OF":
+			edges[relationship.To] = append(edges[relationship.To], relationship.From)
+		}
+	}
+	if len(subjects) != 1 {
+		return nil
+	}
+	for i, candidate := range components {
+		if candidate.Ref == documentID || candidate.Ref == "" || !subjects[candidate.Ref] {
+			continue
+		}
+		children := append(slices.Clone(components[:i]), components[i+1:]...)
+		dependencies := make([]bomDependency, 0, len(edges))
+		for from, to := range edges {
+			dependencies = append(dependencies, bomDependency{Ref: from, DependsOn: to})
+		}
+		return buildSBOMVEXScope(candidate, children, dependencies)
+	}
+	return nil
+}
