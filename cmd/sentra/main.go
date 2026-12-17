@@ -30,7 +30,7 @@ func main() {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(stdout, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|plugin-market|serve> [options] TARGET")
+		fmt.Fprintln(stdout, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|webhook-publish|plugin-market|serve> [options] TARGET")
 		return 0
 	}
 	if len(args) > 0 && (args[0] == "attest" || args[0] == "verify-attestation") {
@@ -84,6 +84,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "runtime" {
 		return runRuntime(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "webhook-publish" {
+		return runWebhook(ctx, args[1:], stderr)
+	}
 	if len(args) > 0 && args[0] == "ticket-publish" {
 		return runTicketPublish(ctx, args[1:], stdout, stderr)
 	}
@@ -97,7 +100,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runServer(ctx, args[1:], stderr)
 	}
 	if len(args) == 0 || (args[0] != "fs" && args[0] != "repo" && args[0] != "iac" && args[0] != "kubernetes" && args[0] != "rootfs" && args[0] != "image" && args[0] != "archive" && args[0] != "rpm" && args[0] != "vm" && args[0] != "mobile" && args[0] != "sbom" && args[0] != "staged" && args[0] != "binary" && args[0] != "changes") {
-		fmt.Fprintln(stderr, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|plugin-market|serve> [options] TARGET")
+		fmt.Fprintln(stderr, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|webhook-publish|plugin-market|serve> [options] TARGET")
 		return 2
 	}
 	flags := flag.NewFlagSet("sentra "+args[0], flag.ContinueOnError)

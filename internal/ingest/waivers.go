@@ -145,42 +145,10 @@ func (r repository) effectiveWaivers(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	directory := filepath.Join(r.root, account.name)
-	var entries []string
-	err := r.entries(directory, func(entry storedObject) error {
-		if id, ok := strings.CutPrefix(entry.name, "waiver-"); ok && reportID.MatchString(id) {
-			entries = append(entries, id)
-		}
-		return nil
-	})
+	chosen, err := r.activeWaivers(filepath.Join(r.root, account.name), time.Now())
 	if err != nil {
 		http.Error(w, "could not read waiver policy", http.StatusInternalServerError)
 		return
-	}
-	now := time.Now()
-	chosen := make(map[scan.WaiverTarget]waiverRecord)
-	for _, id := range entries {
-		record, err := r.readWaiverRecord(directory, id)
-		if err != nil {
-			http.Error(w, "could not read stored waiver", http.StatusInternalServerError)
-			return
-		}
-		if record.Decision == nil || record.Decision.Approved == nil || !*record.Decision.Approved ||
-			!record.Request.ExpiresAt.After(now) {
-			continue
-		}
-		approvalAudit := filepath.Join(directory, "audit-"+hex.EncodeToString(waiverApprovalAuditID(id)))
-		if err := r.exists(approvalAudit); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			http.Error(w, "could not read waiver approval audit record", http.StatusInternalServerError)
-			return
-		}
-		previous, found := chosen[record.Request.Target]
-		if !found || record.Decision.DecidedAt.After(previous.Decision.DecidedAt) {
-			chosen[record.Request.Target] = record
-		}
 	}
 	policy := scan.WaiverPolicy{SchemaVersion: 1, Waivers: []scan.WaiverRule{}}
 	for _, record := range chosen {
@@ -199,6 +167,77 @@ func (r repository) effectiveWaivers(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Write(data)
+}
+
+// waiverReminders lists effective waivers up for re-review in the next seven days.
+func (r repository) waiverReminders(w http.ResponseWriter, req *http.Request) {
+	account, ok := r.authorize(w, req, readData)
+	if !ok {
+		return
+	}
+	now := time.Now().UTC()
+	cutoff := now.Add(7 * 24 * time.Hour)
+	chosen, err := r.activeWaivers(filepath.Join(r.root, account.name), now)
+	if err != nil {
+		http.Error(w, "could not read waiver reminders", http.StatusInternalServerError)
+		return
+	}
+	type reminder struct {
+		ID        string    `json:"id"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	due := []reminder{}
+	for _, record := range chosen {
+		if !record.Request.ExpiresAt.After(cutoff) {
+			due = append(due, reminder{record.ID, record.Request.ExpiresAt})
+		}
+	}
+	slices.SortFunc(due, func(a, b reminder) int {
+		if order := a.ExpiresAt.Compare(b.ExpiresAt); order != 0 {
+			return order
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	sendJSON(w, struct {
+		Reminders []reminder `json:"reminders"`
+	}{due})
+}
+
+func (r repository) activeWaivers(directory string, now time.Time) (map[scan.WaiverTarget]waiverRecord, error) {
+	var entries []string
+	err := r.entries(directory, func(entry storedObject) error {
+		if id, ok := strings.CutPrefix(entry.name, "waiver-"); ok && reportID.MatchString(id) {
+			entries = append(entries, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	chosen := make(map[scan.WaiverTarget]waiverRecord)
+	for _, id := range entries {
+		record, err := r.readWaiverRecord(directory, id)
+		if err != nil {
+			return nil, err
+		}
+		if record.Decision == nil || record.Decision.Approved == nil || !*record.Decision.Approved ||
+			!record.Request.ExpiresAt.After(now) {
+			continue
+		}
+		approvalAudit := filepath.Join(directory, "audit-"+hex.EncodeToString(waiverApprovalAuditID(id)))
+		if err := r.exists(approvalAudit); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, err
+		}
+		previous, found := chosen[record.Request.Target]
+		if !found || record.Decision.DecidedAt.After(previous.Decision.DecidedAt) || (record.Decision.DecidedAt.Equal(previous.Decision.DecidedAt) && record.ID < previous.ID) {
+			chosen[record.Request.Target] = record
+		}
+	}
+
+	return chosen, nil
 }
 
 func waiverApprovalAuditID(id string) []byte {

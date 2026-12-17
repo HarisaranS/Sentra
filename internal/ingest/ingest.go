@@ -214,6 +214,7 @@ func newServerWithStorage(config Config, db, trend *sql.DB) (*http.Server, error
 	mux.HandleFunc("GET /v1/audit", storage.list("audit"))
 	mux.HandleFunc("GET /v1/waivers", storage.list("waiver"))
 	mux.HandleFunc("GET /v1/waivers/effective", storage.effectiveWaivers)
+	mux.HandleFunc("GET /v1/waivers/reminders", storage.waiverReminders)
 	mux.HandleFunc("POST /v1/waivers", storage.requestWaiver)
 	mux.HandleFunc("POST /v1/waivers/{id}/decision", storage.decideWaiver)
 	mux.HandleFunc("GET /v1/rego-policies", storage.listRego)

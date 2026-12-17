@@ -238,6 +238,12 @@ Keep the previous snapshot before refreshing the database. Compare it with the n
 
 A removed match means it is absent from the new snapshot for that package version. Expired, withdrawn, or unsupported advisory data can change the result independently of remediation.
 
+## Deliver waiver re-review reminders
+
+An authenticated tenant reader can fetch `GET /v1/waivers/reminders`. The response includes the IDs and expiry timestamps of effective waivers due within seven days. It excludes waiver reasons and finding details.
+
+Use an operator-managed scheduler to fetch the feed with the tenant's normal API credentials, then run `sentra webhook-publish --url https://receiver.example/waivers --key webhook.key reminders.json`. The owner-only key file contains a hex-encoded 32-byte shared secret. The sender posts one event per unexpired waiver with `X-Sentra-Signature` containing the HMAC-SHA256 of the request body and a stable `Idempotency-Key`. The receiver should verify the signature and deduplicate by that key. A failed delivery exits nonzero so the scheduler can retry. The sender does not follow redirects.
+
 ## Apply local finding waivers
 
 Set `--waivers policy.json` to apply exact, time-limited waivers to vulnerability and misconfiguration CI gates. JSON and SARIF retain the finding and mark an active waiver. Expired waivers leave the finding eligible to fail the gate. Use a reviewed policy file and keep approvals in version control.

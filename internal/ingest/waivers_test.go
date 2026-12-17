@@ -30,6 +30,7 @@ func TestRolesAndWaiverApprovalAreTenantScoped(t *testing.T) {
 	mux.HandleFunc("POST /v1/waivers", store.requestWaiver)
 	mux.HandleFunc("POST /v1/waivers/{id}/decision", store.decideWaiver)
 	mux.HandleFunc("GET /v1/waivers/effective", store.effectiveWaivers)
+	mux.HandleFunc("GET /v1/waivers/reminders", store.waiverReminders)
 	mux.HandleFunc("GET /v1/audit", store.list("audit"))
 	mux.HandleFunc("POST /v1/reports", store.create)
 	do := func(method, resource, token, body string) *httptest.ResponseRecorder {
@@ -70,6 +71,16 @@ func TestRolesAndWaiverApprovalAreTenantScoped(t *testing.T) {
 	if err := json.Unmarshal(policy.Body.Bytes(), &exported); err != nil || len(exported.Waivers) != 1 ||
 		exported.Waivers[0].ApprovedBy != "approver" {
 		t.Fatalf("missing approved waiver: %d %s %v", policy.Code, policy.Body, err)
+	}
+	for _, check := range []struct {
+		token   string
+		visible bool
+	}{{viewer, true}, {other, false}} {
+		response := do("GET", "/v1/waivers/reminders", check.token, "")
+		if response.Code != 200 || strings.Contains(response.Body.String(), record.ID) != check.visible ||
+			strings.Contains(response.Body.String(), "Migration window") {
+			t.Fatalf("unexpected reminder feed: %d %s", response.Code, response.Body)
+		}
 	}
 	if audit := do("GET", "/v1/audit", admin, ""); audit.Code != 200 || !strings.Contains(audit.Body.String(), "waiver-approved") {
 		t.Fatalf("missing approval audit record: %s", audit.Body)

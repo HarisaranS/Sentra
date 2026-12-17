@@ -9,14 +9,14 @@ This inventory maps blueprint section 14 to repository evidence. Local suites co
 | Risk context and runtime correlation | Risk scoring, signed runtime evidence, and fleet correlation have local test coverage. Production eBPF event capture and correlation remain open. |
 | Visual policy builder and approval | Console workflow and governance tests cover independent approvals and digest binding. Hosted identity and policy workflows still need end-to-end validation. |
 | Compliance mapping and audit output | Supported IaC rules carry control references in scanner output. Benchmark-wide coverage and deployed-state assessment remain open. |
-| Time-boxed waivers and reminders | Tests cover active and expired waivers and governance workflows. Automated reminder delivery still needs implementation or acceptance evidence. |
+| Time-boxed waivers and reminders | Tests cover active and expired waivers and governance workflows. A tenant-scoped seven-day feed and a signed webhook publisher support scheduler-driven reminders. Hosted scheduled delivery still needs acceptance evidence. |
 | Remediation, tickets, and secret rotation | Dependency and IaC remediation and GitHub, Jira, and Linear publication paths exist. Automated secret rotation and production provider interoperability remain open. |
 | Supply-chain verification | Local verification paths cover signed releases, advisory snapshots, scan attestations, registry evidence, and plugin catalogs. Production release and registry interoperability remain open. |
 | Incremental Git scanning | The scanner supports staged and commit-range scans, including shared CI runner entry points. Hook behavior depends on the caller's setup. |
 | Continuous SBOM advisory re-evaluation | SBOM import and export, advisory diffing, and managed runtime inventory exist. Continuous hosted re-evaluation still needs acceptance evidence. |
 | AI finding explanations | The blueprint's AI explanation workflow remains open. |
 | Multi-tenant RBAC, SSO, and SCIM | Local governance tests exercise organization and project permissions, OIDC, SAML, and SCIM. Production provider and deployment acceptance remain open. |
-| Public API, webhooks, ticketing, and chat | Project APIs, SDKs, and ticket publication exist. General webhook and native chat integrations remain open. |
+| Public API, webhooks, ticketing, and chat | Project APIs, SDKs, and ticket publication exist. Waiver reminders have a signed webhook publisher. General event subscriptions and native chat integrations remain open. |
 | Signed plugin marketplace | Local tests cover signing, publisher administration, and distribution flows. Managed production rollout remains open. |
 
 A finished release requires clearing the remaining checklist items, verifying a hosted rollout, and collecting production eBPF evidence on the target fleet.
