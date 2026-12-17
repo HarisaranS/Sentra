@@ -1,0 +1,219 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"sentra/internal/evidence"
+)
+
+type webhookSubscription struct {
+	URL    string   `json:"url"`
+	Key    string   `json:"key_file"`
+	Events []string `json:"events"`
+}
+
+type webhookDispatchConfig struct {
+	Subscriptions []webhookSubscription `json:"subscriptions"`
+	WaiverFeed    *struct {
+		URL         string `json:"url"`
+		Token       string `json:"token_file"`
+		Certificate string `json:"client_certificate"`
+		Key         string `json:"client_key"`
+		CA          string `json:"ca_file"`
+	} `json:"waiver_feed"`
+}
+
+var webhookEventType = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}(\.[a-z][a-z0-9-]{0,31}){1,3}$`)
+
+func runWebhookDispatch(ctx context.Context, args []string, stderr io.Writer) int {
+	flags := flag.NewFlagSet("sentra webhook-dispatch", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	config := flags.String("config", "", "trusted operator subscription file")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *config == "" || flags.NArg() > 1 {
+		fmt.Fprintln(stderr, "expected --config and optionally one local JSON event")
+		return 2
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := dispatchWebhook(ctx, webhookHTTPClient(nil), *config, flags.Arg(0)); err != nil {
+		fmt.Fprintln(stderr, "sentra:", err)
+		return 2
+	}
+	return 0
+}
+
+func httpsWebhookURL(raw string) (*url.URL, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		return nil, errors.New("webhook and feed URLs require HTTPS without credentials or fragments")
+	}
+	return parsed, nil
+}
+
+func decodeWebhookDocument(data []byte, out any) error {
+	if err := evidence.ValidateUniqueJSON(data); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(out)
+}
+
+func dispatchWebhook(ctx context.Context, client *http.Client, configFile, eventFile string) error {
+	raw, err := readPublisherFile(configFile, 64<<10, true)
+	if err != nil {
+		return err
+	}
+	var config webhookDispatchConfig
+	if decodeWebhookDocument(raw, &config) != nil || len(config.Subscriptions) == 0 || len(config.Subscriptions) > 32 {
+		return errors.New("expected one to 32 operator webhook subscriptions")
+	}
+	eventType := "waiver.expiring"
+	var payload []byte
+	if eventFile != "" {
+		var event struct {
+			Type string          `json:"type"`
+			ID   string          `json:"id"`
+			Data json.RawMessage `json:"data"`
+		}
+		raw, err := readPublisherFile(eventFile, 256<<10, false)
+		if err != nil {
+			return err
+		}
+		if decodeWebhookDocument(raw, &event) != nil || !webhookEventType.MatchString(event.Type) ||
+			event.Type == eventType || event.ID == "" || len(event.ID) > 128 || len(event.Data) == 0 {
+			return errors.New("invalid local webhook event")
+		}
+		eventType = event.Type
+		payload, err = json.Marshal(event)
+		if err != nil {
+			return err
+		}
+	}
+	type destination struct {
+		url *url.URL
+		key []byte
+	}
+	var selected []destination
+	for _, sub := range config.Subscriptions {
+		target, err := httpsWebhookURL(sub.URL)
+		if err != nil || len(sub.Events) == 0 || len(sub.Events) > 32 {
+			return errors.New("invalid webhook subscription")
+		}
+		for _, topic := range sub.Events {
+			if !webhookEventType.MatchString(topic) {
+				return errors.New("invalid webhook subscription event type")
+			}
+		}
+		if !slices.Contains(sub.Events, eventType) {
+			continue
+		}
+		rawKey, err := readPublisherFile(sub.Key, 128, true)
+		if err != nil {
+			return err
+		}
+		key, err := hex.DecodeString(string(bytes.TrimSpace(rawKey)))
+		if err != nil || len(key) != 32 {
+			return errors.New("expected a 32-byte hex signing key")
+		}
+		selected = append(selected, destination{target, key})
+	}
+	if len(selected) == 0 {
+		return errors.New("no subscription matches the event type")
+	}
+	if eventFile == "" {
+		payload, err = config.fetchWaiverFeed(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	var failures error
+	for _, destination := range selected {
+		var err error
+		if eventFile == "" {
+			err = publishWaiverReminders(ctx, client, destination.url.String(), destination.key, payload)
+		} else {
+			err = sendSignedWebhook(ctx, client, destination.url, destination.key, payload)
+		}
+		failures = errors.Join(failures, err)
+	}
+	return failures
+}
+
+func webhookHTTPClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (config webhookDispatchConfig) fetchWaiverFeed(ctx context.Context) ([]byte, error) {
+	feed := config.WaiverFeed
+	if feed == nil {
+		return nil, errors.New("scheduled delivery requires waiver_feed configuration")
+	}
+	target, err := httpsWebhookURL(feed.URL)
+	if err != nil || target.Path != "/v1/waivers/reminders" || target.RawQuery != "" {
+		return nil, errors.New("waiver feed must address /v1/waivers/reminders")
+	}
+	token, err := readPublisherFile(feed.Token, 4096, true)
+	if err != nil {
+		return nil, err
+	}
+	bearer := strings.TrimSpace(string(token))
+	if bearer == "" || strings.ContainsAny(bearer, " \t\r\n") {
+		return nil, errors.New("invalid waiver feed bearer token")
+	}
+	cert, err := tls.LoadX509KeyPair(feed.Certificate, feed.Key)
+	if err != nil {
+		return nil, errors.New("could not load waiver feed client certificate")
+	}
+	settings := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+	if feed.CA != "" {
+		data, err := readPublisherFile(feed.CA, 1<<20, false)
+		settings.RootCAs = x509.NewCertPool()
+		if err != nil || !settings.RootCAs.AppendCertsFromPEM(data) {
+			return nil, errors.New("could not load waiver feed CA")
+		}
+	}
+	transport := &http.Transport{TLSClientConfig: settings}
+	defer transport.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, errors.New("could not build waiver feed request")
+	}
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	response, err := webhookHTTPClient(transport).Do(request)
+	if err != nil {
+		return nil, errors.New("waiver feed request failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("waiver feed returned HTTP %d", response.StatusCode)
+	}
+	const limit = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || len(data) > limit {
+		return nil, errors.New("could not read bounded waiver feed")
+	}
+	return data, nil
+}

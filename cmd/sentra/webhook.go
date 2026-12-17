@@ -89,24 +89,32 @@ func publishWaiverReminders(ctx context.Context, client *http.Client, endpoint s
 		if err != nil {
 			return err
 		}
-		sum := sha256.Sum256(body)
-		mac := hmac.New(sha256.New, key)
-		mac.Write(body)
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
-		if err != nil {
-			return errors.New("could not build webhook request")
+		if err := sendSignedWebhook(ctx, client, target, key, body); err != nil {
+			return err
 		}
-		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set("Idempotency-Key", hex.EncodeToString(sum[:]))
-		request.Header.Set("X-Sentra-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-		response, err := client.Do(request)
-		if err != nil {
-			return errors.New("webhook request failed")
-		}
-		response.Body.Close()
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return fmt.Errorf("webhook receiver returned HTTP %d", response.StatusCode)
-		}
+	}
+	return nil
+}
+
+func sendSignedWebhook(ctx context.Context, client *http.Client, target *url.URL, key, body []byte) error {
+
+	sum := sha256.Sum256(body)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(body)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(body))
+	if err != nil {
+		return errors.New("could not build webhook request")
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Idempotency-Key", hex.EncodeToString(sum[:]))
+	request.Header.Set("X-Sentra-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := client.Do(request)
+	if err != nil {
+		return errors.New("webhook request failed")
+	}
+	response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("webhook receiver returned HTTP %d", response.StatusCode)
 	}
 	return nil
 }

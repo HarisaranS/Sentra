@@ -1,0 +1,10 @@
+[Unit]
+Description=Deliver Sentra waiver re-review reminders daily
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
