@@ -20,9 +20,16 @@ func AddOCIImageIdentity(result *Result, repository string) error {
 	if !ociVEXDigest.MatchString(result.ImageManifest) || !validOCIImageRepository(repository) {
 		return errors.New("image repository requires a valid repository name and a verified local OCI manifest digest")
 	}
+	if result.imageVEXRepository != "" {
+		if result.imageVEXRepository != repository {
+			return errors.New("scan already has an OCI image repository")
+		}
+		return nil
+	}
 	if recordCount(*result) >= maxResultRecords {
 		return errors.New("OCI image inventory exceeds the scan record limit")
 	}
+	result.imageVEXRepository = repository
 	result.Packages = append(result.Packages, Package{Ecosystem: "oci", Name: repository, Version: result.ImageManifest, Source: "OCI image manifest"})
 	return nil
 }

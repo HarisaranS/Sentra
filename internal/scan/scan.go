@@ -44,6 +44,7 @@ type Finding struct {
 }
 
 type Result struct {
+	imageVEXRepository        string
 	NuGetCacheRoots           []string                  `json:"nuget_cache_roots,omitempty"`
 	OCIRepositoryNotices      []OCIRepositoryNotice     `json:"oci_repository_notices,omitempty"`
 	Mobile                    []MobileArtifact          `json:"mobile,omitempty"`

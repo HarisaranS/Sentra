@@ -19,6 +19,7 @@ const (
 )
 
 type VEXAssessment struct {
+	Product       string    `json:"product,omitempty"`
 	Document      string    `json:"document"`
 	Author        string    `json:"author"`
 	Timestamp     time.Time `json:"timestamp"`
@@ -38,7 +39,7 @@ type vexProduct struct {
 		PURL string `json:"purl"`
 	} `json:"identifiers"`
 	Hashes        map[string]string `json:"hashes"`
-	Subcomponents []json.RawMessage `json:"subcomponents"`
+	Subcomponents []vexProduct      `json:"subcomponents"`
 }
 
 type vexKey struct {
@@ -101,25 +102,34 @@ func ApplyOpenVEX(result *Result, filename string) error {
 			return fmt.Errorf("OpenVEX statement %d requires at least one product", index+1)
 		}
 		for _, product := range statement.Products {
-			if len(ids) > maxVEXRecords-records {
-				return errors.New("OpenVEX exceeds the product and vulnerability association limit")
-			}
-			records += len(ids)
+			productAssessment := assessment
 			pkg, exact := product.packageIdentity()
-			if !exact {
-				continue
+			if err := chargeVEXRecords(&records, len(ids)); err != nil {
+				return err
 			}
-			for _, id := range ids {
-				key := vexKey{id: id, pkg: pkg}
-				if previous := matches[key]; previous != nil {
-					if previous.Status != assessment.Status {
-						return fmt.Errorf("conflicting OpenVEX statuses for %q on %q at %q", id, pkg.Name, pkg.Version)
-					}
-					if !assessment.Timestamp.After(previous.Timestamp) {
-						continue
+			if len(product.Subcomponents) == 0 {
+				if exact {
+					if err := indexVEXAssessment(matches, ids, pkg, &productAssessment); err != nil {
+						return err
 					}
 				}
-				matches[key] = &assessment
+				continue
+			}
+			if len(product.Subcomponents) > (maxVEXRecords-records)/len(ids) {
+				return errors.New("OpenVEX exceeds the product and vulnerability association limit")
+			}
+			records += len(product.Subcomponents) * len(ids)
+			if !exact || pkg.Ecosystem != "oci" || result.imageVEXRepository == "" ||
+				pkg.Name != result.imageVEXRepository || pkg.Version != result.ImageManifest {
+				continue
+			}
+			productAssessment.Product = OCIImagePackageURL(pkg)
+			for _, child := range product.Subcomponents {
+				if component, ok := child.packageIdentity(); ok && component != pkg && len(child.Subcomponents) == 0 {
+					if err := indexVEXAssessment(matches, ids, component, &productAssessment); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -128,6 +138,31 @@ func ApplyOpenVEX(result *Result, filename string) error {
 		pkg := match.Package
 		pkg.Source, pkg.License = "", ""
 		match.VEX = matches[vexKey{id: match.ID, pkg: pkg}]
+	}
+	return nil
+}
+
+func chargeVEXRecords(records *int, count int) error {
+	if count > maxVEXRecords-*records {
+		return errors.New("OpenVEX exceeds the product and vulnerability association limit")
+	}
+	*records += count
+	return nil
+}
+
+func indexVEXAssessment(matches map[vexKey]*VEXAssessment, ids []string, pkg Package, assessment *VEXAssessment) error {
+	for _, id := range ids {
+		key := vexKey{id: id, pkg: pkg}
+		if previous := matches[key]; previous != nil {
+			if previous.Status != assessment.Status {
+				return fmt.Errorf("conflicting OpenVEX statuses for %q on %q at %q", id, pkg.Name, pkg.Version)
+			}
+			scoped, previousScoped := assessment.Product != "", previous.Product != ""
+			if scoped == previousScoped && !assessment.Timestamp.After(previous.Timestamp) || !scoped && previousScoped {
+				continue
+			}
+		}
+		matches[key] = assessment
 	}
 	return nil
 }
@@ -157,7 +192,7 @@ func (v VEXAssessment) validate() error {
 }
 
 func (p vexProduct) packageIdentity() (Package, bool) {
-	if len(p.Subcomponents) != 0 || len(p.Hashes) != 0 {
+	if len(p.Hashes) != 0 {
 		return Package{}, false
 	}
 	purl := p.Identifiers.PURL

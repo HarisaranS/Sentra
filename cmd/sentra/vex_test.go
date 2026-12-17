@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -85,6 +87,83 @@ func TestOpenVEXImport(t *testing.T) {
 		t.Run(format, func(t *testing.T) {
 			if data := scanCLI(t, demo+","+other, format, 0); !bytes.Contains(data, []byte(marker)) {
 				t.Fatalf("missing %q in %s", marker, data)
+			}
+		})
+	}
+}
+
+func TestOpenVEXOCISubcomponents(t *testing.T) {
+	root := t.TempDir()
+	var members []tarMember
+	descriptor := func(kind string, content []byte) (string, string) {
+		digest := fmt.Sprintf("%x", sha256.Sum256(content))
+		members = append(members, tarMember{"blobs/sha256/" + digest, content})
+		return fmt.Sprintf(`{"mediaType":%q,"digest":"sha256:%s","size":%d}`, "application/vnd.oci.image."+kind, digest, len(content)), "sha256:" + digest
+	}
+	layer, _ := descriptor("layer.v1.tar", testTar(t, tarMember{"app/package-lock.json", []byte(
+		`{"lockfileVersion":3,"packages":{"node_modules/demo":{"version":"1.0.0"},"node_modules/other":{"version":"1.0.0"}}}`)}))
+	config, _ := descriptor("config.v1+json", []byte("{}"))
+	manifest, digest := descriptor("manifest.v1+json", []byte(fmt.Sprintf(
+		`{"schemaVersion":2,"config":%s,"layers":[%s]}`, config, layer)))
+	members = append(members,
+		tarMember{"oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`)},
+		tarMember{"index.json", []byte(fmt.Sprintf(`{"schemaVersion":2,"manifests":[%s]}`, manifest))},
+	)
+	image := testFile(t, root, "oci.tar", testTar(t, members...))
+	db := testFile(t, root, "db.json", []byte(`{"schema_version":1,"advisories":[
+		{"id":"CVE-TEST","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"CVE-TEST","ecosystem":"npm","package":"other","affected_versions":["1.0.0"],"severity":"high"}]}`))
+	const repository = "registry.example.test/team/app"
+	parent := "pkg:oci/app@" + digest + "?repository_url=registry.example.test%2Fteam%2Fapp"
+	statement := fmt.Sprintf(`{"vulnerability":{"name":"CVE-TEST"},"products":[{"@id":%q,"subcomponents":[{"identifiers":{"purl":"pkg:npm/demo@1.0.0"}}]}],"status":"not_affected","justification":"vulnerable_code_not_in_execute_path"}`, parent)
+	const header = `{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/fixture","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,"statements":[`
+	for _, tc := range []struct {
+		name, repository, statements string
+		want, code                   int
+	}{
+		{"exact parent and child", repository, statement, 1, 1},
+		{"both children", repository, strings.Replace(statement, `"pkg:npm/demo@1.0.0"}}`, `"pkg:npm/demo@1.0.0"}},{"@id":"pkg:npm/other@1.0.0"}`, 1), 2, 0},
+		{"missing repository", "", statement, 0, 1},
+		{"different repository", "other.example.test/team/app", statement, 0, 1},
+		{"different digest", repository, strings.Replace(statement, digest, "sha256:"+strings.Repeat("0", 64), 1), 0, 1},
+		{"different child version", repository, strings.Replace(statement, "demo@1.0.0", "demo@2.0.0", 1), 0, 1},
+		{"mutable product tag", repository, strings.Replace(statement, digest, "latest", 1), 0, 1},
+		{"conflicting direct statement", repository, statement + `,{"vulnerability":{"name":"CVE-TEST"},"products":[{"@id":"pkg:npm/demo@1.0.0"}],"status":"affected","action_statement":"Upgrade"}`, 0, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vex := testFile(t, t.TempDir(), "scoped.openvex.json", []byte(header+tc.statements+`]}`))
+			args := []string{"image", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability"}
+			if tc.repository != "" {
+				args = append(args, "--image-repository", tc.repository)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run(context.Background(), append(args, image), &stdout, &stderr); code != tc.code {
+				t.Fatalf("exit %d, want %d: %s", code, tc.code, &stderr)
+			}
+			if tc.code == 2 {
+				if stdout.Len() != 0 || !strings.Contains(stderr.String(), "conflicting OpenVEX statuses") {
+					t.Fatalf("invalid document did not fail closed: %s %s", &stdout, &stderr)
+				}
+				return
+			}
+			var result scan.Result
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 2 {
+				t.Fatalf("missing inventory matches: %s", &stdout)
+			}
+			applied := 0
+			for _, item := range *result.Vulnerabilities {
+				if item.VEX != nil {
+					applied++
+					if item.VEX.Product == "" || !strings.Contains(item.VEX.Product, digest) || (tc.want == 1 && item.Package.Name != "demo") {
+						t.Fatalf("assessment leaked scope or omitted OCI product: %+v", item)
+					}
+				}
+			}
+			if applied != tc.want {
+				t.Fatalf("got %d scoped assessments, want %d: %s", applied, tc.want, &stdout)
 			}
 		})
 	}

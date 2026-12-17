@@ -359,6 +359,9 @@ func vexLabel(assessment *scan.VEXAssessment) string {
 	if assessment == nil {
 		return ""
 	}
+	if assessment.Product != "" {
+		return fmt.Sprintf(" (OpenVEX %s for %q from %q)", assessment.Status, assessment.Product, assessment.Document)
+	}
 	return fmt.Sprintf(" (OpenVEX %s from %q)", assessment.Status, assessment.Document)
 }
 
