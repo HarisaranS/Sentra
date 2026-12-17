@@ -211,8 +211,8 @@ func terraformPointerToken(value string) string {
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
 var terraformContextFields = map[string][]string{
-	"aws_lb":                          {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields"},
-	"aws_alb":                         {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields"},
+	"aws_lb":                          {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields", "desync_mitigation_mode"},
+	"aws_alb":                         {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields", "desync_mitigation_mode"},
 	"aws_iam_account_password_policy": {"minimum_password_length", "password_reuse_prevention"},
 	"aws_rds_cluster":                 rdsClusterRestoreFields,
 	"aws_ecr_repository":              {"image_tag_mutability"},
@@ -227,6 +227,7 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 			[]loadBalancerFlag{
 				{"enable_deletion_protection", "deletion_protection.enabled", properties["enable_deletion_protection"]},
 				{"drop_invalid_header_fields", "routing.http.drop_invalid_header_fields.enabled", properties["drop_invalid_header_fields"]},
+				{"desync_mitigation_mode", "routing.http.desync_mitigation_mode", properties["desync_mitigation_mode"]},
 			}); err != nil {
 			return err
 		}

@@ -462,13 +462,17 @@ func TestLoadBalancerCompliance(t *testing.T) {
 		"main.tf": `resource "aws_lb" "app" {
 			enable_deletion_protection = false
 			drop_invalid_header_fields = false
+			desync_mitigation_mode = "monitor"
 		}
 		resource "aws_lb" "network" {
 			load_balancer_type = "network"
 			drop_invalid_header_fields = false
 			enable_deletion_protection = var.enabled
+			desync_mitigation_mode = var.mode
 		}`,
 		"template.json": `{"Resources":{"App":{"Type":"AWS::ElasticLoadBalancingV2::LoadBalancer","Properties":{"LoadBalancerAttributes":[
+			{"Key":"access_logs.s3.enabled","Value":"false"},
+			{"Key":"routing.http.desync_mitigation_mode","Value":"monitor"},
 			{"Key":"deletion_protection.enabled","Value":"false"},
 			{"Key":"routing.http.drop_invalid_header_fields.enabled","Value":"false"},
 			{"Key":"routing.http.drop_invalid_header_fields.enabled","Value":{"Ref":"Configured"}}
@@ -481,8 +485,12 @@ func TestLoadBalancerCompliance(t *testing.T) {
 				t.Fatal(err)
 			}
 			MapIaCControls(&result)
-			if len(result.Misconfigurations) != 2 {
-				t.Fatalf("expected two literal findings: %+v", result.Misconfigurations)
+			want := 3
+			if name == "template.json" {
+				want = 4
+			}
+			if len(result.Misconfigurations) != want {
+				t.Fatalf("unexpected literal findings: %+v", result.Misconfigurations)
 			}
 			controls := map[string]bool{}
 			for _, finding := range result.Misconfigurations {
@@ -491,7 +499,7 @@ func TestLoadBalancerCompliance(t *testing.T) {
 				}
 				controls[finding.Control.Control] = true
 			}
-			if !controls["ELB.4"] || !controls["ELB.6"] {
+			if !controls["ELB.4"] || !controls["ELB.6"] || !controls["ELB.12"] || (name == "template.json" && !controls["ELB.5"]) {
 				t.Fatalf("wrong control mapping: %v", controls)
 			}
 		})

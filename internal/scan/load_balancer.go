@@ -17,18 +17,31 @@ func appendLoadBalancerChecks(result *Result, source, filename, prefix string, d
 		if source == "cloudformation" {
 			expected = []byte(`"false"`)
 		}
-		if !bytes.Equal(bytes.TrimSpace(flag.value), expected) {
-			continue
-		}
+		disabled := bytes.Equal(bytes.TrimSpace(flag.value), expected)
+		var literal string
+		_ = json.Unmarshal(flag.value, &literal)
 		var id, message string
 		switch flag.key {
 		case "deletion_protection.enabled":
+			if !disabled {
+				continue
+			}
 			id, message = "elb-deletion-protection", "Load balancer deletion protection is explicitly disabled."
 		case "routing.http.drop_invalid_header_fields.enabled":
-			if !application {
+			if !application || !disabled {
 				continue
 			}
 			id, message = "elb-invalid-headers", "The application load balancer is explicitly configured to forward invalid HTTP headers."
+		case "access_logs.s3.enabled":
+			if !application || !disabled {
+				continue
+			}
+			id, message = "elb-access-logs-disabled", "The application load balancer explicitly disables S3 access logging."
+		case "routing.http.desync_mitigation_mode":
+			if !application || literal != "monitor" {
+				continue
+			}
+			id, message = "elb-desync-monitor", "The application load balancer monitors HTTP desync without enforcing defensive or strictest mitigation."
 		default:
 			continue
 		}
