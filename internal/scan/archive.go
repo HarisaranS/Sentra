@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -96,10 +98,14 @@ func scanArchive(ctx context.Context, filename string, observe func(string, []by
 	}
 	entries, remaining := maxZIPScanEntries, uint64(maxZIPExpandedBytes)
 	var metadata *osInventoryMetadata
+	var sourceDistributionRoot string
 	if observe == nil {
 		metadata = &osInventoryMetadata{}
+		if base := filepath.Base(filename); strings.EqualFold(filepath.Ext(base), ".zip") {
+			sourceDistributionRoot = strings.TrimSuffix(base, filepath.Ext(base))
+		}
 	}
-	if err := walkArchive(ctx, reader, "", 0, &entries, &remaining, &result, observe, metadata); err != nil {
+	if err := walkArchive(ctx, reader, "", sourceDistributionRoot, 0, &entries, &remaining, &result, observe, metadata); err != nil {
 		return Result{}, err
 	}
 	if metadata != nil {
@@ -110,13 +116,14 @@ func scanArchive(ctx context.Context, filename string, observe func(string, []by
 	return result, nil
 }
 
-func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth int, entryBudget *int, remaining *uint64, result *Result, observe func(string, []byte), metadata *osInventoryMetadata) error {
+func walkArchive(ctx context.Context, reader *zip.Reader, prefix, sourceDistributionRoot string, depth int, entryBudget *int, remaining *uint64, result *Result, observe func(string, []byte), metadata *osInventoryMetadata) error {
 	*entryBudget -= len(reader.File)
 	if *entryBudget < 0 {
 		return errors.New("ZIP archive exceeds the entry limit")
 	}
 
 	seen := make(map[string]bool)
+	var sdistPackage *Package
 	for _, entry := range reader.File {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -184,12 +191,29 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 				continue
 			}
 		}
+		if sourceDistributionRoot != "" && name == sourceDistributionRoot+"/PKG-INFO" {
+			if pkg, ok := pythonSourceArchivePackage(name, data); ok {
+				sdistPackage = &pkg
+			}
+		}
 		if observe != nil {
 			observe(name, data)
 		}
 		if err := analyzeArchiveMember(ctx, name, location, data, nested, depth, entryBudget, remaining, result); err != nil {
 			return err
 		}
+	}
+	if sdistPackage != nil {
+		result.Packages = slices.DeleteFunc(result.Packages, func(pkg Package) bool {
+			source := pkg.Source
+			pkg.Source = sdistPackage.Source
+			return pkg == *sdistPackage && strings.HasPrefix(source, sourceDistributionRoot+"/") &&
+				strings.HasSuffix(source, ".egg-info/PKG-INFO")
+		})
+		if recordCount(*result) >= maxResultRecords {
+			return errors.New("Python source inventory exceeds the scan record limit")
+		}
+		result.Packages = append(result.Packages, *sdistPackage)
 	}
 	return nil
 }
@@ -213,7 +237,7 @@ func analyzeArchiveMember(ctx context.Context, name, location string, data []byt
 		if extension == ".nupkg" || extension == ".snupkg" {
 			observe = manifest.observe
 		}
-		if err := walkArchive(ctx, child, prefix, depth+1, entryBudget, remaining, result, observe, nil); err != nil {
+		if err := walkArchive(ctx, child, prefix, "", depth+1, entryBudget, remaining, result, observe, nil); err != nil {
 			return err
 		}
 		if observe != nil {

@@ -147,3 +147,54 @@ func TestTreeArchiveBudgetIncludesOuterArchives(t *testing.T) {
 		t.Fatal("accepted a second archive after the shared byte budget was exhausted")
 	}
 }
+
+func TestLegacyPythonZIPSourceDistribution(t *testing.T) {
+	for _, fixture := range []struct {
+		name, entry, version string
+		want                 bool
+	}{
+		{"demo_pkg-1.2.3.zip", "demo_pkg-1.2.3/PKG-INFO", "1.2.3", true},
+		{"arbitrary.zip", "demo_pkg-1.2.3/PKG-INFO", "1.2.3", false},
+		{"demo_pkg-1.2.3.zip", "demo_pkg-1.2.3/PKG-INFO", "2.0.0", false},
+		{"demo_pkg-1.2.3.zip", "nested/demo_pkg-1.2.3/PKG-INFO", "1.2.3", false},
+	} {
+		var data bytes.Buffer
+		writer := zip.NewWriter(&data)
+		entry, err := writer.Create(fixture.entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		metadata := []byte("Metadata-Version: 2.4\nName: Demo-Pkg\nVersion: " + fixture.version + "\nLicense-Expression: MIT\n")
+		if _, err := entry.Write(metadata); err != nil {
+			t.Fatal(err)
+		}
+		if fixture.want {
+			egg, err := writer.Create("demo_pkg-1.2.3/demo_pkg.egg-info/PKG-INFO")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := egg.Write(metadata); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		filename := filepath.Join(t.TempDir(), fixture.name)
+		if err := os.WriteFile(filename, data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := Archive(context.Background(), filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fixture.want {
+			want := Package{Ecosystem: "pypi", Name: "demo-pkg", Version: "1.2.3", License: "MIT", Source: fixture.entry}
+			if !slices.Equal(result.Packages, []Package{want}) {
+				t.Errorf("want %+v, got %+v", want, result.Packages)
+			}
+		} else if len(result.Packages) > 0 {
+			t.Errorf("unexpected packages in %s:%s: %+v", fixture.name, fixture.entry, result.Packages)
+		}
+	}
+}

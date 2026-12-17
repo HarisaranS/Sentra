@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/textproto"
 	"path"
@@ -201,7 +202,8 @@ var pythonNameSeparators = regexp.MustCompile(`[-_.]+`)
 func pythonPackage(data []byte, filename string) (Package, error) {
 	reader := textproto.NewReader(bufio.NewReader(bytes.NewReader(data)))
 	headers, err := reader.ReadMIMEHeader()
-	if err != nil || len(headers.Values("Name")) != 1 || len(headers.Values("Version")) != 1 {
+	// Setuptools can end a header-only PKG-INFO at EOF without a blank line.
+	if (err != nil && err != io.EOF) || len(headers.Values("Name")) != 1 || len(headers.Values("Version")) != 1 {
 		return Package{}, errors.New("invalid Python distribution metadata headers")
 	}
 	name, version := headers.Get("Name"), headers.Get("Version")
