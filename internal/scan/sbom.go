@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"sentra/internal/evidence"
 )
 
 const maxSBOMBytes = 32 << 20
@@ -32,9 +34,10 @@ func SBOM(filename string) (Result, error) {
 	}
 	body := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
 	var components []bomComponent
+	var scope *sbomVEXScope
 	switch {
 	case len(body) > 0 && body[0] == '{':
-		components, err = jsonSBOMComponents(body)
+		components, scope, err = jsonSBOMComponents(body)
 	case len(body) > 0 && body[0] == '<':
 		components, err = xmlSBOMComponents(body)
 	default:
@@ -43,7 +46,7 @@ func SBOM(filename string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
+	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}, sbomVEX: scope}
 	seen := make(map[struct {
 		packageVersion
 		architecture, module string
@@ -82,13 +85,17 @@ func SBOM(filename string) (Result, error) {
 	return result, nil
 }
 
-func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
+func jsonSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 	var document struct {
-		Format      string         `json:"bomFormat"`
-		Version     string         `json:"specVersion"`
-		Components  []bomComponent `json:"components"`
-		SPDXVersion string         `json:"spdxVersion"`
-		Packages    []struct {
+		Format     string         `json:"bomFormat"`
+		Version    string         `json:"specVersion"`
+		Components []bomComponent `json:"components"`
+		Metadata   struct {
+			Component bomComponent `json:"component"`
+		} `json:"metadata"`
+		Dependencies []bomDependency `json:"dependencies"`
+		SPDXVersion  string          `json:"spdxVersion"`
+		Packages     []struct {
 			LicenseDeclared string `json:"licenseDeclared"`
 			Refs            []struct {
 				Category string `json:"referenceCategory"`
@@ -98,15 +105,20 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
 		} `json:"packages"`
 	}
 	if err := json.Unmarshal(raw, &document); err != nil {
-		return nil, errors.New("invalid SBOM JSON")
+		return nil, nil, errors.New("invalid SBOM JSON")
 	}
 	switch {
 	case document.Format == "CycloneDX" && document.SPDXVersion == "":
 		switch document.Version {
 		case "1.4", "1.5", "1.6", "1.7":
 		default:
-			return nil, errors.New("unsupported CycloneDX specification version")
+			return nil, nil, errors.New("unsupported CycloneDX specification version")
 		}
+		var scope *sbomVEXScope
+		if document.Metadata.Component.Ref != "" && len(document.Dependencies) > 0 && evidence.ValidateUniqueJSON(raw) == nil {
+			scope = buildSBOMVEXScope(document.Metadata.Component, document.Components, document.Dependencies)
+		}
+		return document.Components, scope, nil
 	case document.Format == "" && (document.SPDXVersion == "SPDX-2.2" || document.SPDXVersion == "SPDX-2.3"):
 		document.Components = make([]bomComponent, 0, len(document.Packages))
 		for _, pkg := range document.Packages {
@@ -119,9 +131,9 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
 			document.Components = append(document.Components, identity.component())
 		}
 	default:
-		return nil, errors.New("expected CycloneDX or SPDX 2.2/2.3 SBOM")
+		return nil, nil, errors.New("expected CycloneDX or SPDX 2.2/2.3 SBOM")
 	}
-	return document.Components, nil
+	return document.Components, nil, nil
 }
 
 type spdxPackageIdentity struct {
@@ -220,6 +232,7 @@ func spdxTagComponents(raw []byte) ([]bomComponent, error) {
 }
 
 type bomComponent struct {
+	Ref             string             `json:"bom-ref"`
 	Name            string             `json:"name"`
 	Group           string             `json:"group"`
 	Version         string             `json:"version"`

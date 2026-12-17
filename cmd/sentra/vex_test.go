@@ -168,3 +168,58 @@ func TestOpenVEXOCISubcomponents(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenVEXSBOMSubcomponents(t *testing.T) {
+	root := t.TempDir()
+	db := testFile(t, root, "db.json", []byte(`{"schema_version":1,"advisories":[{"id":"CVE-TEST","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"}]}`))
+	vex := testFile(t, root, "sbom.openvex.json", []byte(`{
+		"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/sbom",
+		"author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"CVE-TEST"},"status":"fixed","products":[
+			{"@id":"pkg:npm/app@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"}]}]}]
+	}`))
+	const header = `{"bomFormat":"CycloneDX","specVersion":"1.6",`
+	const parent = `"metadata":{"component":{"bom-ref":"app","purl":"pkg:npm/app@2.0.0"}},`
+	const packages = `"components":[{"bom-ref":"demo","purl":"pkg:npm/demo@1.0.0"},{"bom-ref":"wrapper","purl":"pkg:npm/wrapper@1.0.0"}],`
+	const direct = `"dependencies":[{"ref":"app","dependsOn":["demo"]}]`
+	for _, tc := range []struct {
+		name, body string
+		applied    bool
+	}{
+		{"direct", parent + packages + direct, true},
+		{"transitive cycle", parent + packages + `"dependencies":[{"ref":"app","dependsOn":["wrapper"]},{"ref":"wrapper","dependsOn":["app","demo"]}]`, true},
+		{"no root", packages + direct, false},
+		{"wrong root version", strings.Replace(parent, "@2.0.0", "@2.0.1", 1) + packages + direct, false},
+		{"missing edge", parent + packages + `"dependencies":[{"ref":"app","dependsOn":["wrapper"]}]`, false},
+		{"provides is not membership", parent + packages + `"dependencies":[{"ref":"app","provides":["demo"]}]`, false},
+		{"unknown intermediate", parent + packages + `"dependencies":[{"ref":"app","dependsOn":["unknown"]},{"ref":"unknown","dependsOn":["demo"]}]`, false},
+		{"duplicate refs", parent + strings.Replace(packages, `"wrapper","purl"`, `"demo","purl"`, 1) + direct, false},
+		{"disconnected duplicate identity", parent + strings.Replace(packages, "pkg:npm/wrapper@", "pkg:npm/demo@", 1) + direct, false},
+		{"all duplicate identities in scope", parent + strings.Replace(packages, "pkg:npm/wrapper@", "pkg:npm/demo@", 1) + strings.Replace(direct, `["demo"]`, `["demo","wrapper"]`, 1), true},
+		{"duplicate dependency declarations", parent + packages + `"dependencies":[{"ref":"app","dependsOn":["demo"]},{"ref":"app","dependsOn":[]}]`, false},
+		{"duplicate metadata key", parent + parent + packages + direct, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bom := testFile(t, t.TempDir(), "bom.json", []byte(header+tc.body+"}"))
+			var stdout, stderr bytes.Buffer
+			want := 1
+			if tc.applied {
+				want = 0
+			}
+			if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != want {
+				t.Fatalf("exit %d, want %d: %s", code, want, &stderr)
+			}
+			var result scan.Result
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 1 {
+				t.Fatalf("missing package finding: %s", &stdout)
+			}
+			match := (*result.Vulnerabilities)[0]
+			if (match.VEX != nil) != tc.applied || (tc.applied && match.VEX.Product != "pkg:npm/app@2.0.0") {
+				t.Fatalf("unexpected VEX evidence: %+v", match.VEX)
+			}
+		})
+	}
+}

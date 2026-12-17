@@ -119,13 +119,20 @@ func ApplyOpenVEX(result *Result, filename string) error {
 				return errors.New("OpenVEX exceeds the product and vulnerability association limit")
 			}
 			records += len(product.Subcomponents) * len(ids)
-			if !exact || pkg.Ecosystem != "oci" || result.imageVEXRepository == "" ||
-				pkg.Name != result.imageVEXRepository || pkg.Version != result.ImageManifest {
+			if !exact {
 				continue
 			}
-			productAssessment.Product = OCIImagePackageURL(pkg)
+			imageParent := pkg.Ecosystem == "oci" && result.imageVEXRepository != "" &&
+				pkg.Name == result.imageVEXRepository && pkg.Version == result.ImageManifest
+			sbomParent := result.sbomVEX != nil && pkg == result.sbomVEX.parent
+			if !imageParent && !sbomParent {
+				continue
+			}
+			productAssessment.Product = product.packageURL()
 			for _, child := range product.Subcomponents {
-				if component, ok := child.packageIdentity(); ok && component != pkg && len(child.Subcomponents) == 0 {
+				component, ok := child.packageIdentity()
+				if ok && component != pkg && len(child.Subcomponents) == 0 &&
+					(imageParent || result.sbomVEX.dependencies[component]) {
 					if err := indexVEXAssessment(matches, ids, component, &productAssessment); err != nil {
 						return err
 					}
@@ -191,17 +198,22 @@ func (v VEXAssessment) validate() error {
 	return nil
 }
 
+func (p vexProduct) packageURL() string {
+	purl := p.Identifiers.PURL
+	if strings.HasPrefix(p.ID, "pkg:") {
+		if purl != "" && purl != p.ID {
+			return ""
+		}
+		return p.ID
+	}
+	return purl
+}
+
 func (p vexProduct) packageIdentity() (Package, bool) {
 	if len(p.Hashes) != 0 {
 		return Package{}, false
 	}
-	purl := p.Identifiers.PURL
-	if strings.HasPrefix(p.ID, "pkg:") {
-		if purl != "" && purl != p.ID {
-			return Package{}, false
-		}
-		purl = p.ID
-	}
+	purl := p.packageURL()
 	if purl == "" || strings.Contains(purl, "#") {
 		return Package{}, false
 	}
