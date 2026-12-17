@@ -1,9 +1,11 @@
 package scan
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"io"
 	"regexp"
 	"slices"
 	"strconv"
@@ -77,8 +79,49 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 			Version string `xml:"version,attr"`
 		} `xml:"package"`
 	}
-	if xml.Unmarshal(data, &config) != nil {
-		return nil, errors.New("invalid NuGet packages.config")
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return nil, errors.New("invalid NuGet packages.config")
+		}
+		if root, ok := token.(xml.StartElement); ok {
+			if decoder.DecodeElement(&config, &root) != nil {
+				return nil, errors.New("invalid NuGet packages.config")
+			}
+			break
+		}
+		switch value := token.(type) {
+		case xml.Comment, xml.ProcInst:
+			continue
+		case xml.CharData:
+			if len(bytes.TrimSpace(bytes.TrimPrefix(value, []byte{0xef, 0xbb, 0xbf}))) == 0 {
+				continue
+			}
+		}
+		return nil, errors.New("invalid leading content in NuGet packages.config")
+	}
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, errors.New("invalid trailing content in NuGet packages.config")
+		}
+		switch value := token.(type) {
+		case xml.Comment:
+			continue
+		case xml.CharData:
+			if len(bytes.TrimSpace(value)) == 0 {
+				continue
+			}
+		case xml.ProcInst:
+			if !strings.EqualFold(value.Target, "xml") {
+				continue
+			}
+		}
+		return nil, errors.New("invalid trailing content in NuGet packages.config")
 	}
 	if len(config.Items) > maxResultRecords {
 		return nil, errors.New("NuGet packages.config exceeds the scan record limit")

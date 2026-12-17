@@ -248,4 +248,16 @@ func TestNuGetLegacyPackagesConfigInventory(t *testing.T) {
 	}) {
 		t.Fatalf("unexpected legacy inventory: %+v, %v", packages, err)
 	}
+	if _, err := additionalPackages(name, append(input, []byte("\n<!-- trailing comment -->\n")...)); err != nil {
+		t.Fatalf("rejected valid trailing XML comment: %v", err)
+	}
+	if _, err := additionalPackages(name, append(input, []byte("<packages/>")...)); err == nil {
+		t.Fatal("accepted a second packages.config document root")
+	}
+	if _, err := additionalPackages(name, append([]byte("garbage"), input...)); err == nil {
+		t.Fatal("accepted non-XML leading content in packages.config")
+	}
+	if _, err := additionalPackages(name, append([]byte{0xef, 0xbb, 0xbf}, input...)); err != nil {
+		t.Fatalf("rejected UTF-8 byte order mark: %v", err)
+	}
 }
