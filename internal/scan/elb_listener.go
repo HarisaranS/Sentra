@@ -11,7 +11,7 @@ type elbListenerAction struct {
 	RedirectProtocol json.RawMessage
 }
 
-func checkALBDefaultActions(result *Result, source, filename, pointer string, document int, protocol json.RawMessage, actions []elbListenerAction) error {
+func checkALBRedirect(result *Result, source, filename, pointer string, document int, protocol json.RawMessage, actions []elbListenerAction, conditional bool) error {
 	if elbProtocol(protocol) != "HTTP" || len(actions) == 0 {
 		return nil
 	}
@@ -27,8 +27,11 @@ func checkALBDefaultActions(result *Result, source, filename, pointer string, do
 			return nil
 		}
 	}
-	return appendELBListenerFinding(result, source, "elb-http-no-https-redirect", filename, pointer, document,
-		"The HTTP listener's default actions do not redirect requests to HTTPS.")
+	message := "The HTTP listener's default actions do not redirect requests to HTTPS."
+	if conditional {
+		message = "The conditional rule on this HTTP listener does not redirect requests to HTTPS."
+	}
+	return appendELBListenerFinding(result, source, "elb-http-no-https-redirect", filename, pointer, document, message)
 }
 
 func checkClassicListener(result *Result, source, filename, pointer string, document int, protocol json.RawMessage) error {

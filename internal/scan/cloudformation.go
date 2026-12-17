@@ -85,17 +85,29 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		properties := resource.Properties
 		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
 		switch resource.Type {
-		case "AWS::ElasticLoadBalancingV2::Listener":
+		case "AWS::ElasticLoadBalancingV2::Listener", "AWS::ElasticLoadBalancingV2::ListenerRule":
+			field, protocol := "DefaultActions", properties["Protocol"]
+			conditional := resource.Type == "AWS::ElasticLoadBalancingV2::ListenerRule"
+			if conditional {
+				field, protocol = "Actions", nil
+				var reference map[string]string
+				if json.Unmarshal(properties["ListenerArn"], &reference) == nil && len(reference) == 1 {
+					listener := template.Resources[reference["Ref"]]
+					if listener.Type == "AWS::ElasticLoadBalancingV2::Listener" {
+						protocol = listener.Properties["Protocol"]
+					}
+				}
+			}
 			var actions []struct {
 				Type           json.RawMessage
 				RedirectConfig struct{ Protocol json.RawMessage }
 			}
-			if json.Unmarshal(properties["DefaultActions"], &actions) == nil {
+			if json.Unmarshal(properties[field], &actions) == nil {
 				var defaults []elbListenerAction
 				for _, action := range actions {
 					defaults = append(defaults, elbListenerAction{action.Type, action.RedirectConfig.Protocol})
 				}
-				if err := checkALBDefaultActions(result, "cloudformation", filename, pointer+"DefaultActions", document, properties["Protocol"], defaults); err != nil {
+				if err := checkALBRedirect(result, "cloudformation", filename, pointer+field, document, protocol, defaults, conditional); err != nil {
 					return err
 				}
 			}

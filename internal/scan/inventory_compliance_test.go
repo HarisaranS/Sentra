@@ -640,3 +640,60 @@ resource "aws_elb" "classic" {
 		})
 	}
 }
+
+func TestConditionalALBRedirectCoverage(t *testing.T) {
+	fixtures := map[string]string{
+		"listener.tf": `resource "aws_lb_listener_rule" "forward" {
+ listener_arn = aws_lb_listener.http.arn
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "unknown" {
+ listener_arn = var.listener
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "secure" {
+ listener_arn = aws_lb_listener.http.arn
+ action {
+  type = "redirect"
+  redirect { protocol = "HTTPS" }
+ }
+}
+resource "aws_lb_listener" "http" {
+ protocol = "HTTP"
+ default_action {
+  type = "redirect"
+  redirect { protocol = "HTTPS" }
+ }
+}`,
+		"listener.tf.json": `{"resource":{"aws_lb_listener":{"http":{"protocol":"HTTP","default_action":[{"type":"redirect","redirect":[{"protocol":"HTTPS"}]}]}},
+		"aws_lb_listener_rule":{"forward":{"listener_arn":"${aws_lb_listener.http.arn}","action":[{"type":"forward"}]}}}}`,
+		"plan.json": `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"mode":"managed","type":"aws_lb_listener","values":{"arn":"fixture","protocol":"HTTP","default_action":[{"type":"redirect","redirect":[{"protocol":"HTTPS"}]}]}},
+			{"mode":"managed","type":"aws_lb_listener_rule","values":{"listener_arn":"fixture","action":[{"type":"forward"}]}},
+			{"mode":"managed","type":"aws_lb_listener_rule","values":{"listener_arn":"unknown","action":[{"type":"forward"}]}}
+		]}}}`,
+		"template.json": `{"Resources":{
+			"Http":{"Type":"AWS::ElasticLoadBalancingV2::Listener","Properties":{"Protocol":"HTTP","DefaultActions":[{"Type":"redirect","RedirectConfig":{"Protocol":"HTTPS"}}]}},
+			"Secure":{"Type":"AWS::ElasticLoadBalancingV2::Listener","Properties":{"Protocol":"HTTPS"}},
+			"Forward":{"Type":"AWS::ElasticLoadBalancingV2::ListenerRule","Properties":{"ListenerArn":{"Ref":"Http"},"Actions":[{"Type":"forward"}]}},
+			"SecureForward":{"Type":"AWS::ElasticLoadBalancingV2::ListenerRule","Properties":{"ListenerArn":{"Ref":"Secure"},"Actions":[{"Type":"forward"}]}},
+			"Unknown":{"Type":"AWS::ElasticLoadBalancingV2::ListenerRule","Properties":{"ListenerArn":{"Ref":"Parameter"},"Actions":[{"Type":"forward"}]}}
+		}}`,
+	}
+	for name, raw := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != 1 {
+				t.Fatalf("expected one conditional bypass finding: %+v", result.Misconfigurations)
+			}
+			item := result.Misconfigurations[0]
+			if item.Control == nil || item.Control.Control != "ELB.1" || !strings.Contains(item.Message, "conditional rule") {
+				t.Fatalf("unexpected finding: %+v", item)
+			}
+		})
+	}
+}

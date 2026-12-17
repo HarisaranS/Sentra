@@ -174,6 +174,15 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 	for len(pending) > 0 {
 		current := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
+		listeners := make(map[string]json.RawMessage)
+		for _, resource := range current.module.Resources {
+			if resource.Mode == "managed" && (resource.Type == "aws_lb_listener" || resource.Type == "aws_alb_listener") {
+				var arn string
+				if json.Unmarshal(resource.Values["arn"], &arn) == nil && arn != "" {
+					listeners[arn] = resource.Values["protocol"]
+				}
+			}
+		}
 		for index, resource := range current.module.Resources {
 			if resource.Mode != "managed" {
 				continue
@@ -181,6 +190,15 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 			pointer := fmt.Sprintf("%s/resources/%d/values", current.pointer, index)
 			if err := checkTerraformProperties(filename, resource.Type, pointer, resource.Values, result); err != nil {
 				return err
+			}
+			if resource.Type == "aws_lb_listener_rule" || resource.Type == "aws_alb_listener_rule" {
+				var arn string
+				if json.Unmarshal(resource.Values["listener_arn"], &arn) == nil {
+					if err := checkALBRedirect(result, "terraform", filename, pointer+"/action", 0, listeners[arn],
+						terraformELBActions(resource.Values["action"]), true); err != nil {
+						return err
+					}
+				}
 			}
 			if resource.Type == "aws_instance" {
 				var settings []struct {
@@ -211,6 +229,8 @@ func terraformPointerToken(value string) string {
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
 var terraformContextFields = map[string][]string{
+	"aws_lb_listener_rule":            {"listener_arn"},
+	"aws_alb_listener_rule":           {"listener_arn"},
 	"aws_lb_listener":                 {"protocol"},
 	"aws_alb_listener":                {"protocol"},
 	"aws_lb":                          {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields", "desync_mitigation_mode"},
@@ -225,22 +245,9 @@ var terraformContextFields = map[string][]string{
 func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
 	switch kind {
 	case "aws_lb_listener", "aws_alb_listener":
-		var actions []struct {
-			Type     json.RawMessage
-			Redirect []struct{ Protocol json.RawMessage }
-		}
-		if json.Unmarshal(properties["default_action"], &actions) == nil {
-			var defaults []elbListenerAction
-			for _, action := range actions {
-				entry := elbListenerAction{Type: action.Type}
-				if len(action.Redirect) == 1 {
-					entry.RedirectProtocol = action.Redirect[0].Protocol
-				}
-				defaults = append(defaults, entry)
-			}
-			if err := checkALBDefaultActions(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"], defaults); err != nil {
-				return err
-			}
+		if err := checkALBRedirect(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"],
+			terraformELBActions(properties["default_action"]), false); err != nil {
+			return err
 		}
 	case "aws_elb":
 		var listeners []struct {
@@ -410,4 +417,22 @@ func appendCloudTrailCheck(result *Result, source, filename, pointer string, doc
 		})
 	}
 	return nil
+}
+
+func terraformELBActions(raw json.RawMessage) []elbListenerAction {
+	var actions []struct {
+		Type     json.RawMessage
+		Redirect []struct{ Protocol json.RawMessage }
+	}
+	var defaults []elbListenerAction
+	if json.Unmarshal(raw, &actions) == nil {
+		for _, action := range actions {
+			entry := elbListenerAction{Type: action.Type}
+			if len(action.Redirect) == 1 {
+				entry.RedirectProtocol = action.Redirect[0].Protocol
+			}
+			defaults = append(defaults, entry)
+		}
+	}
+	return defaults
 }

@@ -29,6 +29,17 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 	if diagnostics.HasErrors() {
 		return fmt.Errorf("%q: invalid Terraform resource declaration at line %d", filename, diagnosticLine(diagnostics))
 	}
+	listeners := make(map[string]json.RawMessage)
+	for _, block := range resources.Blocks {
+		kind := block.Labels[0]
+		if kind != "aws_lb_listener" && kind != "aws_alb_listener" {
+			continue
+		}
+		fields, _, _ := block.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "protocol"}, {Name: "for_each"}, {Name: "count"}}})
+		if fields != nil && fields.Attributes["for_each"] == nil && fields.Attributes["count"] == nil {
+			listeners[kind+"."+block.Labels[1]] = terraformAttributeRaw(raw, fields.Attributes["protocol"])
+		}
+	}
 	for _, block := range resources.Blocks {
 		kind, name := block.Labels[0], block.Labels[1]
 		rules := literalBooleanRules[kind]
@@ -52,6 +63,8 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		switch kind {
 		case "aws_lb_listener", "aws_alb_listener":
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "default_action"}, {Type: "dynamic", LabelNames: []string{"name"}}}
+		case "aws_lb_listener_rule", "aws_alb_listener_rule":
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "action"}, {Type: "dynamic", LabelNames: []string{"name"}}}
 		case "aws_elb":
 			schema.Blocks = append(schema.Blocks, hcl.BlockHeaderSchema{Type: "listener"})
 		}
@@ -74,7 +87,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		for _, item := range content.Blocks {
 			switch item.Type {
 			case "dynamic":
-				dynamicAction = dynamicAction || item.Labels[0] == "default_action"
+				dynamicAction = dynamicAction || (item.Labels[0] == "default_action" || item.Labels[0] == "action")
 			case "listener":
 				fields, _, diagnostics := item.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "lb_protocol"}}})
 				if diagnostics.HasErrors() {
@@ -84,7 +97,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 					return err
 				}
 				classicIndex++
-			case "default_action":
+			case "default_action", "action":
 				fields, _, diagnostics := item.Body.PartialContent(&hcl.BodySchema{
 					Attributes: []hcl.AttributeSchema{{Name: "type"}},
 					Blocks:     []hcl.BlockHeaderSchema{{Type: "redirect"}, {Type: "dynamic", LabelNames: []string{"name"}}},
@@ -104,7 +117,32 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		if !dynamicAction {
-			if err := checkALBDefaultActions(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"], actions); err != nil {
+			field, protocol := "default_action", properties["protocol"]
+			conditional := kind == "aws_lb_listener_rule" || kind == "aws_alb_listener_rule"
+			if conditional {
+				field, protocol = "action", nil
+				if attribute := content.Attributes["listener_arn"]; attribute != nil {
+					if strings.HasSuffix(filename, ".tf.json") {
+						var expression string
+						if json.Unmarshal(terraformAttributeRaw(raw, attribute), &expression) == nil {
+							if reference, ok := strings.CutPrefix(expression, "${"); ok {
+								if listener, ok := strings.CutSuffix(reference, ".arn}"); ok {
+									protocol = listeners[listener]
+								}
+							}
+						}
+					}
+					traversal, diagnostics := hcl.AbsTraversalForExpr(attribute.Expr)
+					if !diagnostics.HasErrors() && len(traversal) == 3 {
+						name, nameOK := traversal[1].(hcl.TraverseAttr)
+						arn, arnOK := traversal[2].(hcl.TraverseAttr)
+						if nameOK && arnOK && arn.Name == "arn" {
+							protocol = listeners[traversal.RootName()+"."+name.Name]
+						}
+					}
+				}
+			}
+			if err := checkALBRedirect(result, "terraform", filename, pointer+"/"+field, 0, protocol, actions, conditional); err != nil {
 				return err
 			}
 		}
