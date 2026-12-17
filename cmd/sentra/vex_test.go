@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -646,4 +647,115 @@ func TestOpenVEXGitDiffWorkspaceRoundTrip(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOpenVEXArtifactWorkspaceRoundTrip(t *testing.T) {
+	root, files := t.TempDir(), t.TempDir()
+	const lock = `{"lockfileVersion":3,"packages":{
+		"":{"name":"artifact-app","version":"2.0.0","workspaces":["packages/*"]},
+		"node_modules/member":{"resolved":"packages/member","link":true},
+		"packages/member":{"name":"member","version":"1.0.0","dependencies":{"demo":"1.0.0","other":"1.0.0","stale":"1.0.0"}},
+		"node_modules/demo":{"version":"1.0.0"},
+		"node_modules/other":{"version":"1.0.0"},
+		"node_modules/stale":{"version":"1.0.0"}
+	}}`
+	members := []tarMember{
+		{"app/package-lock.json", []byte(lock)},
+		{"app/node_modules/demo/package.json", []byte(`{"name":"demo","version":"1.0.0"}`)},
+		{"app/node_modules/other/package.json", []byte(`{"name":"other","version":"1.0.0"}`)},
+		{"outside/node_modules/other/package.json", []byte(`{"name":"other","version":"1.0.0"}`)},
+		{"app/node_modules/stale/package.json", []byte(`{"name":"stale","version":"1.1.0"}`)},
+		{"app/requirements.txt", []byte("python-demo==1.0.0\n")},
+		{"usr/lib/os-release", []byte("ID=debian\nVERSION_ID=12\n")},
+		{"var/lib/dpkg/status", []byte("Package: fixture\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.2.3-1\n\n")},
+	}
+	for _, member := range members {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, member.name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		testFile(t, root, member.name, member.data)
+	}
+	var zipped, cpio bytes.Buffer
+	zipWriter := zip.NewWriter(&zipped)
+	writeCPIO := func(name string, data []byte) {
+		fmt.Fprintf(&cpio, "070701%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x%08x",
+			1, 0100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(name)+1, 0)
+		cpio.WriteString(name)
+		cpio.WriteByte(0)
+		cpio.Write(make([]byte, (4-cpio.Len()%4)%4))
+		cpio.Write(data)
+		cpio.Write(make([]byte, (4-cpio.Len()%4)%4))
+	}
+	for _, member := range members {
+		entry, err := zipWriter.Create(member.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := entry.Write(member.data); err != nil {
+			t.Fatal(err)
+		}
+		writeCPIO(member.name, member.data)
+	}
+	if err := zipWriter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeCPIO("TRAILER!!!", nil)
+	tar := testFile(t, files, "artifact.tar", testTar(t, members...))
+	zipFile := testFile(t, files, "artifact.zip", zipped.Bytes())
+	cpioFile := testFile(t, files, "artifact.cpio", cpio.Bytes())
+
+	db := testFile(t, files, "db.json", []byte(`{"schema_version":1,"advisories":[
+		{"id":"SCOPED","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"DUPLICATE","ecosystem":"npm","package":"other","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"STALE-LOCK","ecosystem":"npm","package":"stale","affected_versions":["1.1.0"],"severity":"high"},
+		{"id":"PYTHON","ecosystem":"pypi","package":"python-demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"DEBIAN","ecosystem":"deb:debian:12","package":"fixture","affected_versions":["1.2.3-1"],"severity":"high"}]}`))
+	vex := testFile(t, files, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/artifact","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"SCOPED","aliases":["DUPLICATE","STALE-LOCK","PYTHON","DEBIAN"]},"status":"fixed","products":[
+			{"@id":"pkg:npm/artifact-app@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"},{"@id":"pkg:npm/other@1.0.0"},{"@id":"pkg:npm/stale@1.1.0"},{"@id":"pkg:pypi/python-demo@1.0.0"},{"@id":"pkg:deb/debian/fixture@1.2.3-1?arch=amd64&distro=debian-12"}]}]}]}`))
+	for _, target := range []struct{ name, mode, file string }{
+		{"rootfs", "rootfs", root}, {"tar", "archive", tar}, {"zip", "archive", zipFile}, {"cpio", "archive", cpioFile},
+	} {
+		for _, format := range []string{"cyclonedx", "spdx"} {
+			t.Run(target.name+"/"+format, func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				if code := run(context.Background(), []string{target.mode, "--format", format, target.file}, &stdout, &stderr); code != 0 {
+					t.Fatalf("artifact scan exited %d: %s", code, &stderr)
+				}
+				bom := testFile(t, t.TempDir(), "export.json", stdout.Bytes())
+				graphResult, err := scan.SBOM(bom)
+				if err != nil {
+					t.Fatal(err)
+				}
+				graph := graphResult.SBOMGraph()
+				if graph == nil || graph.Subject.Package.Name != "artifact-app" {
+					t.Fatalf("artifact lost its workspace graph: %+v", graph)
+				}
+				occurrences := map[string]int{}
+				for _, node := range graph.Components {
+					occurrences[node.Package.Name]++
+				}
+				if occurrences["demo"] != 1 || occurrences["other"] != 2 || occurrences["stale"] != 2 {
+					t.Fatalf("unexpected installed occurrence reconciliation: %v", occurrences)
+				}
+				stdout.Reset()
+				stderr.Reset()
+				if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != 1 {
+					t.Fatalf("expected mixed inventory to remain active, got %d: %s", code, &stderr)
+				}
+				var result scan.Result
+				if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+					t.Fatal(err)
+				}
+				if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 5 {
+					t.Fatalf("artifact inventory was lost: %s", &stdout)
+				}
+				for _, item := range *result.Vulnerabilities {
+					if (item.VEX != nil) != (item.ID == "SCOPED") {
+						t.Fatalf("unexpected artifact VEX scope: %+v", item)
+					}
+				}
+			})
+		}
+	}
 }

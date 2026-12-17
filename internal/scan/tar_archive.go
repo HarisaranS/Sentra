@@ -139,6 +139,7 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 				return Result{}, err
 			}
 		}
+		metadata.npmGraph.observeArtifact(name, data, false)
 		if isNPMTreeMetadata(name) {
 			if err := metadata.npm.store(name, data); err != nil {
 				return Result{}, err
@@ -221,6 +222,7 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 		}
 		result.Packages = append(result.Packages, *cratePackage)
 	}
+	metadata.npmGraph.apply(&result, true)
 	return result, nil
 }
 

@@ -250,7 +250,7 @@ func scanGitSnapshot(ctx context.Context, root string, tree []byte, staged, pack
 	if err := addGitPackageMetadata(ctx, &result, &metadata); err != nil {
 		return Result{}, err
 	}
-	npmGraph.apply(&result)
+	npmGraph.apply(&result, false)
 	return result, nil
 }
 

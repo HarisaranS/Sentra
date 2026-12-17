@@ -77,6 +77,7 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 			if err := metadata.addTo(ctx, &result); err != nil {
 				return Result{}, err
 			}
+			metadata.npmGraph.apply(&result, true)
 			return result, nil
 		}
 		name, err := archivePath(entry.name)
@@ -126,6 +127,7 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 				return Result{}, err
 			}
 		}
+		metadata.npmGraph.observeArtifact(name, data, false)
 		if isNPMTreeMetadata(name) {
 			if err := metadata.npm.store(name, data); err != nil {
 				return Result{}, err

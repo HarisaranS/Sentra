@@ -13,8 +13,9 @@ import (
 )
 
 type npmSBOMInput struct {
-	source string
-	data   []byte
+	source    string
+	data      []byte
+	ambiguous bool
 }
 
 func (input *npmSBOMInput) observe(name string, data []byte, oversized bool) {
@@ -26,13 +27,39 @@ func (input *npmSBOMInput) observe(name string, data []byte, oversized bool) {
 	}
 }
 
-func (input npmSBOMInput) apply(result *Result) {
-	if input.data != nil {
-		result.sbomVEX = npmLockSBOM(input.data, input.source, result.Packages)
+// observeArtifact selects a root lockfile or the only nested project. A
+// root-level project takes precedence regardless of archive entry order.
+func (input *npmSBOMInput) observeArtifact(name string, data []byte, oversized bool) {
+	if oversized || !isNPMLock(name) || strings.Contains(name, "!/") {
+		return
+	}
+	directory := path.Dir(name)
+	if directory == "." {
+		if input.ambiguous || (input.source != "" && path.Dir(input.source) != ".") {
+			*input = npmSBOMInput{}
+		}
+		input.observe(name, data, false)
+		return
+	}
+	if input.ambiguous || (input.source != "" && path.Dir(input.source) == ".") {
+		return
+	}
+	if input.source != "" && path.Dir(input.source) != directory {
+		*input = npmSBOMInput{ambiguous: true}
+		return
+	}
+	if input.source == "" || path.Base(name) == "npm-shrinkwrap.json" {
+		input.source, input.data = name, data
 	}
 }
 
-func npmLockSBOM(data []byte, source string, inventory []Package) *sbomVEXScope {
+func (input npmSBOMInput) apply(result *Result, reconcileInstalled bool) {
+	if input.data != nil {
+		result.sbomVEX = npmLockSBOM(input.data, input.source, result.Packages, reconcileInstalled)
+	}
+}
+
+func npmLockSBOM(data []byte, source string, inventory []Package, reconcileInstalled bool) *sbomVEXScope {
 	type entry struct {
 		Name         string            `json:"name"`
 		Version      string            `json:"version"`
@@ -92,6 +119,7 @@ func npmLockSBOM(data []byte, source string, inventory []Package) *sbomVEXScope 
 	}
 	components := make([]bomComponent, 0, len(paths)-1)
 	known := make(map[string]bool)
+	installations := make(map[string]Package)
 	for _, location := range paths[1:] {
 		item := lock.Packages[location]
 		if item.Link {
@@ -127,6 +155,12 @@ func npmLockSBOM(data []byte, source string, inventory []Package) *sbomVEXScope 
 		}
 		if valid {
 			known[location] = true
+			if reconcileInstalled && member == "" {
+				if pkg, ok := sbomVEXIdentity(component); ok {
+					manifest := path.Join(path.Dir(source), location, "package.json")
+					installations[manifest] = pkg
+				}
+			}
 		}
 		components = append(components, component)
 	}
@@ -201,7 +235,8 @@ func npmLockSBOM(data []byte, source string, inventory []Package) *sbomVEXScope 
 	for _, pkg := range inventory {
 		identity := pkg
 		identity.Source, identity.License = "", ""
-		if pkg.Source == source && represented[identity] {
+		installed, samePath := installations[pkg.Source]
+		if (pkg.Source == source && represented[identity]) || (samePath && installed == identity) {
 			continue
 		}
 		occurrence := pkg

@@ -154,6 +154,9 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		if err != nil {
 			return fmt.Errorf("%q: %w", relative, err)
 		}
+		if inventoryOS {
+			npmGraph.observeArtifact(relative, data, oversized)
+		}
 		if !configurationOnly && !inventoryOS {
 			npmGraph.observe(relative, data, oversized)
 			if !oversized && isNuGetCacheDiscoveryMetadata(relative) {
@@ -232,7 +235,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			return Result{}, err
 		}
 	}
-	npmGraph.apply(&result)
+	npmGraph.apply(&result, inventoryOS)
 	return result, nil
 }
 

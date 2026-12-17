@@ -112,6 +112,7 @@ func scanArchive(ctx context.Context, filename string, observe func(string, []by
 		if err := metadata.addTo(ctx, &result); err != nil {
 			return Result{}, err
 		}
+		metadata.npmGraph.apply(&result, true)
 	}
 	return result, nil
 }
@@ -182,6 +183,9 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix, sourceDistribu
 			if err := metadata.store(name, data); err != nil {
 				return err
 			}
+		}
+		if metadata != nil {
+			metadata.npmGraph.observeArtifact(name, data, false)
 		}
 		if metadata != nil && isNPMTreeMetadata(name) {
 			if err := metadata.npm.store(name, data); err != nil {

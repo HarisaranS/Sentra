@@ -59,6 +59,7 @@ type osInventoryMetadata struct {
 	debFragmentBytes    int
 	nugetDiscoveryBytes int
 	npm                 npmTreeMetadata
+	npmGraph            npmSBOMInput
 }
 
 func (m *osInventoryMetadata) store(name string, data []byte) error {
