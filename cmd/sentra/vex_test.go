@@ -759,3 +759,122 @@ func TestOpenVEXArtifactWorkspaceRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenVEXImageWorkspaceRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	const lock = `{"lockfileVersion":3,"packages":{
+		"":{"name":"image-app","version":"2.0.0","workspaces":["packages/*"]},
+		"node_modules/member":{"resolved":"packages/member","link":true},
+		"packages/member":{"name":"member","version":"1.0.0","dependencies":{"demo":"1.0.0","duplicate":"1.0.0"}},
+		"node_modules/demo":{"version":"1.0.0"},
+		"node_modules/duplicate":{"version":"1.0.0"}
+	}}`
+	lower := testTar(t,
+		tarMember{"app/package-lock.json", []byte(strings.Replace(lock, "image-app", "old-app", 1))},
+		tarMember{"app/node_modules/demo/package.json", []byte(`{"name":"demo","version":"1.0.0"}`)},
+		tarMember{"app/node_modules/duplicate/package.json", []byte(`{"name":"duplicate","version":"1.0.0"}`)},
+		tarMember{"elsewhere/node_modules/duplicate/package.json", []byte(`{"name":"duplicate","version":"1.0.0"}`)},
+		tarMember{"app/requirements.txt", []byte("python-demo==1.0.0\n")},
+		tarMember{"usr/lib/os-release", []byte("ID=debian\nVERSION_ID=12\n")},
+		tarMember{"var/lib/dpkg/status", []byte("Package: fixture\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.2.3-1\n\n")},
+	)
+	db := testFile(t, dir, "db.json", []byte(`{"schema_version":1,"advisories":[
+		{"id":"DEMO","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"OTHER-COPY","ecosystem":"npm","package":"duplicate","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"PYTHON","ecosystem":"pypi","package":"python-demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"DEBIAN","ecosystem":"deb:debian:12","package":"fixture","affected_versions":["1.2.3-1"],"severity":"high"}]}`))
+	vex := testFile(t, dir, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/image","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"DEMO","aliases":["OTHER-COPY","PYTHON","DEBIAN"]},"status":"fixed","products":[
+			{"@id":"pkg:npm/image-app@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"},{"@id":"pkg:npm/duplicate@1.0.0"},{"@id":"pkg:pypi/python-demo@1.0.0"},{"@id":"pkg:deb/debian/fixture@1.2.3-1?arch=amd64&distro=debian-12"}]}]}]}`))
+	makeImage := func(t *testing.T, kind string, upper []byte) (string, string) {
+		t.Helper()
+		if kind == "docker" {
+			archive := testTar(t, tarMember{"lower.tar", lower}, tarMember{"upper.tar", upper},
+				tarMember{"manifest.json", []byte(`[{"RepoTags":["workspace:test"],"Layers":["lower.tar","upper.tar"]}]`)})
+			return testFile(t, t.TempDir(), "docker.tar", archive), ""
+		}
+		var members []tarMember
+		descriptor := func(kind string, content []byte) (string, string) {
+			digest := fmt.Sprintf("%x", sha256.Sum256(content))
+			members = append(members, tarMember{"blobs/sha256/" + digest, content})
+			return fmt.Sprintf(`{"mediaType":%q,"digest":"sha256:%s","size":%d}`, "application/vnd.oci.image."+kind, digest, len(content)), "sha256:" + digest
+		}
+		base, _ := descriptor("layer.v1.tar", lower)
+		top, _ := descriptor("layer.v1.tar", upper)
+		config, _ := descriptor("config.v1+json", []byte("{}"))
+		manifest, digest := descriptor("manifest.v1+json", []byte(fmt.Sprintf(
+			`{"schemaVersion":2,"config":%s,"layers":[%s,%s]}`, config, base, top)))
+		members = append(members,
+			tarMember{"oci-layout", []byte(`{"imageLayoutVersion":"1.0.0"}`)},
+			tarMember{"index.json", []byte(fmt.Sprintf(`{"schemaVersion":2,"manifests":[%s]}`, manifest))},
+		)
+		return testFile(t, t.TempDir(), "oci.tar", testTar(t, members...)), digest
+	}
+	for _, kind := range []string{"docker", "oci"} {
+		for _, test := range []struct {
+			name  string
+			upper []byte
+			graph bool
+		}{
+			{"replace", testTar(t, tarMember{"app/package-lock.json", []byte(lock)}), true},
+			{"delete", testTar(t, tarMember{"app/.wh.package-lock.json", nil}), false},
+			{"opaque", testTar(t, tarMember{"app/.wh..wh..opq", nil},
+				tarMember{"app/node_modules/demo/package.json", []byte(`{"name":"demo","version":"1.0.0"}`)}), false},
+		} {
+			t.Run(kind+"/"+test.name, func(t *testing.T) {
+				image, digest := makeImage(t, kind, test.upper)
+				for _, format := range []string{"cyclonedx", "spdx"} {
+					t.Run(format, func(t *testing.T) {
+						var stdout, stderr bytes.Buffer
+						args := []string{"image", "--format", format}
+						if digest != "" {
+							args = append(args, "--image-repository", "registry.example.test/team/app")
+						}
+						if code := run(context.Background(), append(args, image), &stdout, &stderr); code != 0 {
+							t.Fatalf("image scan exited %d: %s", code, &stderr)
+						}
+						bom := testFile(t, t.TempDir(), "export.json", stdout.Bytes())
+						exported, err := scan.SBOM(bom)
+						if err != nil {
+							t.Fatal(err)
+						}
+						graph := exported.SBOMGraph()
+						if (graph != nil) != test.graph || (test.graph && graph.Subject.Package.Name != "image-app") {
+							t.Fatalf("unexpected graph after applying layers: %+v", graph)
+						}
+						if digest != "" {
+							found := false
+							for _, pkg := range exported.Packages {
+								found = found || (pkg.Version == digest && pkg.Name == "registry.example.test/team/app")
+							}
+							if !found {
+								t.Fatal("OCI digest identity lost on export")
+							}
+						}
+						stdout.Reset()
+						stderr.Reset()
+						if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != 1 {
+							t.Fatalf("mixed inventory should remain active, got %d: %s", code, &stderr)
+						}
+						var result scan.Result
+						if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+							t.Fatal(err)
+						}
+						want := 4
+						if test.name == "opaque" {
+							want = 3
+						}
+						if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != want {
+							t.Fatalf("missing inventory findings: %s", &stdout)
+						}
+						for _, item := range *result.Vulnerabilities {
+							if (item.VEX != nil) != (item.ID == "DEMO" && test.graph) {
+								t.Fatalf("unexpected image VEX scope: %+v", item)
+							}
+						}
+					})
+				}
+			})
+		}
+	}
+}

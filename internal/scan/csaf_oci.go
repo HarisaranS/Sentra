@@ -26,11 +26,18 @@ func AddOCIImageIdentity(result *Result, repository string) error {
 		}
 		return nil
 	}
-	if recordCount(*result) >= maxResultRecords {
+	graph := result.SBOMGraph()
+	if recordCount(*result) >= maxResultRecords || (graph != nil && len(graph.Components) >= maxResultRecords) {
 		return errors.New("OCI image inventory exceeds the scan record limit")
 	}
 	result.imageVEXRepository = repository
-	result.Packages = append(result.Packages, Package{Ecosystem: "oci", Name: repository, Version: result.ImageManifest, Source: "OCI image manifest"})
+	pkg := Package{Ecosystem: "oci", Name: repository, Version: result.ImageManifest, Source: "OCI image manifest"}
+	result.Packages = append(result.Packages, pkg)
+	if graph != nil {
+		graph.Components = append(graph.Components, SBOMNode{
+			Ref: "sentra-image-manifest", Package: pkg, PURL: OCIImagePackageURL(pkg),
+		})
+	}
 	return nil
 }
 

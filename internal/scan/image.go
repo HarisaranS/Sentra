@@ -398,7 +398,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 					return errors.New("image layer Debian status fragments exceed the size limit")
 				}
 			}
-			if npmMetadata || isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name) {
+			if isImagePackageMetadata(name) {
 				packageMetadataBytes += header.Size
 				packageMetadataEntries++
 				if packageMetadataBytes > maxZIPExpandedBytes || packageMetadataEntries > maxZIPScanEntries {
@@ -409,7 +409,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 			if err != nil {
 				return err
 			}
-			if artifactInventoryPath(name) || npmMetadata {
+			if artifactInventoryPath(name) || npmMetadata || isNPMLock(name) {
 				item.data = data
 			}
 			if installedNPMName(name) == "" {
@@ -455,7 +455,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		if isDebStatusFragment(name) {
 			debFragmentBytes += int64(len(item.data))
 		}
-		if item.data != nil && (isNPMTreeMetadata(name) || isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name)) {
+		if item.data != nil && isImagePackageMetadata(name) {
 			packageMetadataBytes += int64(len(item.data))
 			packageMetadataEntries++
 		}
@@ -498,6 +498,10 @@ func excludedPath(name string) bool {
 	return false
 }
 
+func isImagePackageMetadata(name string) bool {
+	return isNPMTreeMetadata(name) || isNPMLock(name) || isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name)
+}
+
 func imageResult(ctx context.Context, files map[string]imageFile) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	names := make([]string, 0, len(files))
@@ -520,8 +524,14 @@ func imageResult(ctx context.Context, files map[string]imageFile) (Result, error
 		return Result{}, err
 	}
 	var npm npmTreeMetadata
+	var npmGraph npmSBOMInput
 	for _, name := range names {
-		if data := files[name].data; data != nil && isNPMTreeMetadata(name) {
+		data := files[name].data
+		if data == nil {
+			continue
+		}
+		npmGraph.observeArtifact(name, data, false)
+		if isNPMTreeMetadata(name) {
 			if err := npm.store(name, data); err != nil {
 				return Result{}, err
 			}
@@ -530,6 +540,7 @@ func imageResult(ctx context.Context, files map[string]imageFile) (Result, error
 	if err := npm.addTo(ctx, &result); err != nil {
 		return Result{}, err
 	}
+	npmGraph.apply(&result, true)
 	return result, nil
 }
 
