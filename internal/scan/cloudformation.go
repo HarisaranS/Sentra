@@ -84,6 +84,31 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		resource := template.Resources[name]
 		properties := resource.Properties
 		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
+		switch resource.Type {
+		case "AWS::ElasticLoadBalancingV2::Listener":
+			var actions []struct {
+				Type           json.RawMessage
+				RedirectConfig struct{ Protocol json.RawMessage }
+			}
+			if json.Unmarshal(properties["DefaultActions"], &actions) == nil {
+				var defaults []elbListenerAction
+				for _, action := range actions {
+					defaults = append(defaults, elbListenerAction{action.Type, action.RedirectConfig.Protocol})
+				}
+				if err := checkALBDefaultActions(result, "cloudformation", filename, pointer+"DefaultActions", document, properties["Protocol"], defaults); err != nil {
+					return err
+				}
+			}
+		case "AWS::ElasticLoadBalancing::LoadBalancer":
+			var listeners []struct{ Protocol json.RawMessage }
+			if json.Unmarshal(properties["Listeners"], &listeners) == nil {
+				for index, listener := range listeners {
+					if err := checkClassicListener(result, "cloudformation", filename, fmt.Sprintf("%sListeners/%d/Protocol", pointer, index), document, listener.Protocol); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		if resource.Type == "AWS::ElasticLoadBalancing::LoadBalancer" {
 			raw, present := properties["AccessLoggingPolicy"]
 			var policy struct {

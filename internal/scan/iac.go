@@ -211,6 +211,8 @@ func terraformPointerToken(value string) string {
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
 var terraformContextFields = map[string][]string{
+	"aws_lb_listener":                 {"protocol"},
+	"aws_alb_listener":                {"protocol"},
 	"aws_lb":                          {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields", "desync_mitigation_mode"},
 	"aws_alb":                         {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields", "desync_mitigation_mode"},
 	"aws_iam_account_password_policy": {"minimum_password_length", "password_reuse_prevention"},
@@ -221,6 +223,37 @@ var terraformContextFields = map[string][]string{
 }
 
 func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
+	switch kind {
+	case "aws_lb_listener", "aws_alb_listener":
+		var actions []struct {
+			Type     json.RawMessage
+			Redirect []struct{ Protocol json.RawMessage }
+		}
+		if json.Unmarshal(properties["default_action"], &actions) == nil {
+			var defaults []elbListenerAction
+			for _, action := range actions {
+				entry := elbListenerAction{Type: action.Type}
+				if len(action.Redirect) == 1 {
+					entry.RedirectProtocol = action.Redirect[0].Protocol
+				}
+				defaults = append(defaults, entry)
+			}
+			if err := checkALBDefaultActions(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"], defaults); err != nil {
+				return err
+			}
+		}
+	case "aws_elb":
+		var listeners []struct {
+			Protocol json.RawMessage `json:"lb_protocol"`
+		}
+		if json.Unmarshal(properties["listener"], &listeners) == nil {
+			for index, listener := range listeners {
+				if err := checkClassicListener(result, "terraform", filename, fmt.Sprintf("%s/listener/%d/lb_protocol", pointer, index), 0, listener.Protocol); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if kind == "aws_lb" || kind == "aws_alb" {
 		if err := appendLoadBalancerChecks(result, "terraform", filename, pointer+"/", 0,
 			defaultOrString(properties["load_balancer_type"], "application"),

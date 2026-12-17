@@ -580,3 +580,63 @@ resource "aws_lb" "network" { load_balancer_type = "network" }`,
 		})
 	}
 }
+
+func TestELBListenerCompliance(t *testing.T) {
+	for name, raw := range map[string]string{
+		"listeners.tf": `resource "aws_lb_listener" "forward" {
+ protocol = "HTTP"
+ default_action { type = "forward" }
+}
+resource "aws_alb_listener" "redirect" {
+ protocol = "HTTP"
+ default_action {
+  type = "redirect"
+  redirect { protocol = "HTTPS" }
+ }
+}
+resource "aws_lb_listener" "unknown" {
+ protocol = "HTTP"
+ default_action {
+  type = "redirect"
+  redirect { protocol = var.destination }
+ }
+}
+resource "aws_elb" "classic" {
+ access_logs { bucket = "logs" }
+ listener { lb_protocol = "tcp" }
+ listener { lb_protocol = "SSL" }
+}`,
+		"listeners.tf.json": `{"resource":{
+		  "aws_lb_listener":{"forward":{"protocol":"HTTP","default_action":[{"type":"forward"}]}},
+		  "aws_elb":{"classic":{"access_logs":[{"bucket":"logs"}],"listener":[{"lb_protocol":"http"},{"lb_protocol":"https"}]}}
+		}}`,
+		"plan.json": `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+		  {"mode":"managed","type":"aws_lb_listener","values":{"protocol":"HTTP","default_action":[{"type":"redirect","redirect":[{"protocol":"HTTP"}]}]}},
+		  {"mode":"managed","type":"aws_elb","values":{"listener":[{"lb_protocol":"TCP"},{"lb_protocol":"HTTPS"}]}}
+		]}}}`,
+		"template.json": `{"Resources":{
+		  "Forward":{"Type":"AWS::ElasticLoadBalancingV2::Listener","Properties":{"Protocol":"HTTP","DefaultActions":[{"Type":"forward"}]}},
+		  "Redirect":{"Type":"AWS::ElasticLoadBalancingV2::Listener","Properties":{"Protocol":"HTTP","DefaultActions":[{"Type":"redirect","RedirectConfig":{"Protocol":"HTTPS"}}]}},
+		  "Unknown":{"Type":"AWS::ElasticLoadBalancingV2::Listener","Properties":{"Protocol":"HTTP","DefaultActions":{"Ref":"Actions"}}},
+		  "Classic":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer","Properties":{"AccessLoggingPolicy":{"Enabled":true},"Listeners":[{"Protocol":"HTTP"},{"Protocol":"SSL"},{"Protocol":{"Ref":"Protocol"}}]}}
+		}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			found := map[string]int{}
+			for _, item := range result.Misconfigurations {
+				if item.Control == nil || item.Pointer == "" {
+					t.Fatalf("missing control or pointer: %+v", item)
+				}
+				found[item.Control.Control]++
+			}
+			if len(found) != 2 || found["ELB.1"] != 1 || found["ELB.3"] != 1 {
+				t.Fatalf("unexpected listener findings: %+v", result.Misconfigurations)
+			}
+		})
+	}
+}

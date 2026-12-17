@@ -49,6 +49,12 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		if kind == "aws_instance" {
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
 		}
+		switch kind {
+		case "aws_lb_listener", "aws_alb_listener":
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "default_action"}, {Type: "dynamic", LabelNames: []string{"name"}}}
+		case "aws_elb":
+			schema.Blocks = append(schema.Blocks, hcl.BlockHeaderSchema{Type: "listener"})
+		}
 		content, _, diagnostics := block.Body.PartialContent(schema)
 		if diagnostics.HasErrors() {
 			return fmt.Errorf("%q: invalid Terraform attributes at line %d", filename, diagnosticLine(diagnostics))
@@ -62,6 +68,46 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		pointer := "/resource/" + terraformPointerToken(kind) + "/" + terraformPointerToken(name)
+		var actions []elbListenerAction
+		var dynamicAction bool
+		classicIndex := 0
+		for _, item := range content.Blocks {
+			switch item.Type {
+			case "dynamic":
+				dynamicAction = dynamicAction || item.Labels[0] == "default_action"
+			case "listener":
+				fields, _, diagnostics := item.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "lb_protocol"}}})
+				if diagnostics.HasErrors() {
+					return fmt.Errorf("%q: invalid Terraform listener at line %d", filename, diagnosticLine(diagnostics))
+				}
+				if err := checkClassicListener(result, "terraform", filename, fmt.Sprintf("%s/listener/%d/lb_protocol", pointer, classicIndex), 0, terraformAttributeRaw(raw, fields.Attributes["lb_protocol"])); err != nil {
+					return err
+				}
+				classicIndex++
+			case "default_action":
+				fields, _, diagnostics := item.Body.PartialContent(&hcl.BodySchema{
+					Attributes: []hcl.AttributeSchema{{Name: "type"}},
+					Blocks:     []hcl.BlockHeaderSchema{{Type: "redirect"}, {Type: "dynamic", LabelNames: []string{"name"}}},
+				})
+				if diagnostics.HasErrors() {
+					return fmt.Errorf("%q: invalid Terraform default action at line %d", filename, diagnosticLine(diagnostics))
+				}
+				action := elbListenerAction{Type: terraformAttributeRaw(raw, fields.Attributes["type"])}
+				if len(fields.Blocks) == 1 && fields.Blocks[0].Type == "redirect" {
+					redirect, _, diagnostics := fields.Blocks[0].Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "protocol"}}})
+					if diagnostics.HasErrors() {
+						return fmt.Errorf("%q: invalid Terraform redirect at line %d", filename, diagnosticLine(diagnostics))
+					}
+					action.RedirectProtocol = terraformAttributeRaw(raw, redirect.Attributes["protocol"])
+				}
+				actions = append(actions, action)
+			}
+		}
+		if !dynamicAction {
+			if err := checkALBDefaultActions(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"], actions); err != nil {
+				return err
+			}
+		}
 		if kind == "aws_instance" && len(content.Blocks) == 1 {
 			fields, _, diagnostics := content.Blocks[0].Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{
 				{Name: "http_tokens"}, {Name: "http_endpoint"},
@@ -117,6 +163,14 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		}
 	}
 	return nil
+}
+
+func terraformAttributeRaw(raw []byte, attribute *hcl.Attribute) json.RawMessage {
+	if attribute == nil {
+		return nil
+	}
+	span := attribute.Expr.Range()
+	return raw[span.Start.Byte:span.End.Byte]
 }
 
 func diagnosticLine(diagnostics hcl.Diagnostics) int {
