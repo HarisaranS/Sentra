@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 )
@@ -76,39 +77,14 @@ func readVMDebStatusFragments(ctx context.Context, kind, debugfs, erofs string, 
 			names = append(names, name)
 			inodes[name] = inode
 		}
-	case "squashfs":
-		raw, diagnostic, err := boundedArtifactCommand(ctx, "/usr/bin/unsquashfs", []*os.File{file}, listLimit,
-			"-lls", "-processors", "1", "-no-wildcards", "/proc/self/fd/3", dpkgStatusDirectory)
-		if err != nil || strings.TrimSpace(diagnostic) != "" {
-			return fmt.Errorf("list SquashFS Debian status fragments: %w", errors.Join(err, errors.New(strings.TrimSpace(diagnostic))))
+	case "squashfs", "erofs":
+		entries, err := listVMReadOnlyDirectory(ctx, kind, erofs, file, dpkgStatusDirectory)
+		if err != nil {
+			return err
 		}
-		for line := range strings.SplitSeq(string(raw), "\n") {
-			_, name, found := strings.Cut(line, " squashfs-root/")
-			if found && strings.HasPrefix(line, "-") && isDebStatusFragment(name) {
-				names = append(names, name)
-			}
-		}
-	case "erofs":
-		raw, diagnostic, err := boundedArtifactCommand(ctx, erofs, []*os.File{file}, listLimit,
-			"--ls", "--path=/"+dpkgStatusDirectory, "/proc/self/fd/3")
-		if len(raw) == 0 && strings.Contains(diagnostic, "read inode failed @ /"+dpkgStatusDirectory) {
-			return nil
-		}
-		if err != nil || strings.TrimSpace(diagnostic) != "" {
-			return fmt.Errorf("list EROFS Debian status fragments: %w", errors.Join(err, errors.New(strings.TrimSpace(diagnostic))))
-		}
-		for line := range strings.SplitSeq(string(raw), "\n") {
-			line = strings.TrimLeft(line, " ")
-			nid, rest, ok := strings.Cut(line, " ")
-			if !ok {
-				continue
-			}
-			if _, err := strconv.ParseUint(nid, 10, 64); err != nil {
-				continue
-			}
-			kind, rest, ok := strings.Cut(strings.TrimLeft(rest, " "), " ")
-			name := dpkgStatusDirectory + "/" + strings.TrimLeft(rest, " ")
-			if ok && kind == "1" && isDebStatusFragment(name) {
+		for _, entry := range entries {
+			name := dpkgStatusDirectory + "/" + entry.name
+			if !entry.directory && isDebStatusFragment(name) {
 				names = append(names, name)
 			}
 		}
@@ -143,4 +119,87 @@ func readVMDebStatusFragments(ctx context.Context, kind, debugfs, erofs string, 
 		result[name] = raw
 	}
 	return nil
+}
+
+func listVMExtNPMDirectory(ctx context.Context, executable string, file *os.File, name string) ([]string, error) {
+	raw, diagnostic, err := debugfsRead(ctx, executable, file, "ls -p /"+name, maxSourceBytes)
+	if err != nil {
+		return nil, fmt.Errorf("list VM npm directory %q: %w", name, err)
+	}
+	switch strings.TrimSpace(diagnostic) {
+	case "/" + name + ": File not found by ext2_lookup", "/" + name + ": Ext2 inode is not a directory":
+		return nil, nil
+	case "":
+	default:
+		return nil, fmt.Errorf("list VM npm directory %q: %s", name, diagnostic)
+	}
+	var names []string
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		fields := strings.Split(line, "/")
+		if len(fields) == 8 && strings.HasPrefix(fields[2], "040") {
+			names = append(names, fields[5])
+		}
+	}
+	return names, nil
+}
+
+type vmDirectoryEntry struct {
+	name      string
+	directory bool
+}
+
+// listVMReadOnlyDirectory returns immediate regular files and directories.
+func listVMReadOnlyDirectory(ctx context.Context, kind, erofs string, file *os.File, dir string) ([]vmDirectoryEntry, error) {
+	const image = "/proc/self/fd/3"
+	var executable string
+	var args []string
+	switch kind {
+	case "squashfs":
+		executable = "/usr/bin/unsquashfs"
+		depth := strconv.Itoa(strings.Count(dir, "/") + 2)
+		args = []string{"-lln", "-max-depth", depth, "-processors", "1", "-no-wildcards", image}
+		if dir != "." {
+			args = append(args, dir)
+		}
+	case "erofs":
+		executable = erofs
+		args = []string{"--ls", "--path=" + path.Join("/", dir), image}
+	default:
+		return nil, fmt.Errorf("unsupported VM filesystem %q", kind)
+	}
+	raw, diagnostic, err := boundedArtifactCommand(ctx, executable, []*os.File{file}, maxSourceBytes, args...)
+	diagnostic = strings.TrimSpace(diagnostic)
+	first, _, _ := strings.Cut(diagnostic, "\n")
+	if kind == "erofs" && len(raw) == 0 && first == "<E> erofs: read inode failed @ /"+dir {
+		return nil, nil
+	}
+	if err != nil || diagnostic != "" {
+		if diagnostic != "" {
+			err = errors.Join(err, errors.New(diagnostic))
+		}
+		return nil, fmt.Errorf("list %s VM directory %q: %w", kind, dir, err)
+	}
+	var entries []vmDirectoryEntry
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if kind == "squashfs" {
+			_, name, found := strings.Cut(line, " squashfs-root/")
+			if found && path.Dir(name) == dir && (line[0] == 'd' || line[0] == '-') {
+				entries = append(entries, vmDirectoryEntry{path.Base(name), line[0] == 'd'})
+			}
+			continue
+		}
+		nid, rest, ok := strings.Cut(strings.TrimLeft(line, " "), " ")
+		if !ok {
+			continue
+		}
+		if _, err := strconv.ParseUint(nid, 10, 64); err != nil {
+			continue
+		}
+		typ, name, ok := strings.Cut(strings.TrimLeft(rest, " "), " ")
+		name = strings.TrimLeft(name, " ")
+		if ok && (typ == "1" || typ == "2") && name != "." && name != ".." && name != "" && !strings.Contains(name, "/") {
+			entries = append(entries, vmDirectoryEntry{name, typ == "2"})
+		}
+	}
+	return entries, nil
 }

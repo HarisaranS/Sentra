@@ -372,7 +372,8 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 			continue
 		}
 		replaced[name] = true
-		if header.Typeflag != tar.TypeReg || excludedPath(name) {
+		npmName := installedNPMName(name)
+		if header.Typeflag != tar.TypeReg || (npmName == "" && excludedPath(name)) {
 			continue
 		}
 		limit := fileLimit(name)
@@ -403,7 +404,9 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 			if osInventoryPath(name) {
 				item.data = data
 			}
-			if nested {
+			if npmName != "" {
+				item.err = appendInstalledNPM(&item.scan, npmName, name, data)
+			} else if nested {
 				item.err = analyzeArchiveMember(ctx, name, name, data, true, 0, &budget.entries, &budget.expanded, &item.scan)
 			} else {
 				item.err = analyzeFile(ctx, name, data, false, &item.scan)

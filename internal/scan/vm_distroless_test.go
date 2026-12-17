@@ -18,6 +18,36 @@ func TestVMDistrolessInventory(t *testing.T) {
 	if err := os.WriteFile(filename, []byte("Package: fixture\nArchitecture: amd64\nVersion: 2.1-1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	const npmSource = "app/node_modules/@scope/demo/package.json"
+	manifest := filepath.Join(root, npmSource)
+	if err := os.MkdirAll(filepath.Dir(manifest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, []byte(`{"name":"@scope/demo","version":"1.2.3","license":"MIT"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const pnpmSource = "app/node_modules/.pnpm/@scope+stored@3.4.5_peer@1.0.0/node_modules/@scope/stored/package.json"
+	virtualManifest := filepath.Join(root, pnpmSource)
+	if err := os.MkdirAll(filepath.Dir(virtualManifest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(virtualManifest, []byte(`{"name":"@scope/stored","version":"3.4.5","license":"ISC"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../.pnpm/@scope+stored@3.4.5_peer@1.0.0/node_modules/@scope/stored", filepath.Join(root, "app/node_modules/@scope/stored")); err != nil {
+		t.Fatal(err)
+	}
+	const customSource = "vendor/pnpm-store/custom@7.8.9/node_modules/custom/package.json"
+	customManifest := filepath.Join(root, customSource)
+	if err := os.MkdirAll(filepath.Dir(customManifest), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(customManifest, []byte(`{"name":"custom","version":"7.8.9"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "app/.npmrc"), []byte("virtual-store-dir=../vendor/pnpm-store\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, fixture := range []struct {
 		name, builder, reader string
 		args                  func(string) []string
@@ -40,13 +70,51 @@ func TestVMDistrolessInventory(t *testing.T) {
 				t.Fatalf("build image: %v: %s", err, output)
 			}
 			result, err := VMDisk(context.Background(), image, "/usr/sbin/debugfs")
-			if err != nil || len(result.Packages) != 1 {
+			if err != nil || len(result.Packages) != 4 || result.Packages[3].Source != customSource {
 				t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
 			}
 			pkg := result.Packages[0]
 			if pkg.Name != "fixture" || pkg.Version != "2.1-1" || pkg.Architecture != "amd64" || pkg.Source != source {
 				t.Fatalf("unexpected package: %+v", pkg)
 			}
+			stored := result.Packages[1]
+			if stored.Name != "@scope/stored" || stored.Version != "3.4.5" || stored.License != "ISC" || stored.Source != pnpmSource {
+				t.Fatalf("unexpected pnpm virtual-store package: %+v", stored)
+			}
+			npm := result.Packages[2]
+			if npm.Ecosystem != "npm" || npm.Name != "@scope/demo" || npm.Version != "1.2.3" ||
+				npm.License != "MIT" || npm.Source != npmSource {
+				t.Fatalf("unexpected installed npm package: %+v", npm)
+			}
+			result, err = VMDiskWithTools(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",
+				"/usr/bin/guestfish", "/vendor/pnpm-store", "vendor/pnpm-store")
+			if err != nil || len(result.Packages) != 4 || result.Packages[3].Source != customSource ||
+				result.Packages[3].Version != "7.8.9" {
+				t.Fatalf("unexpected custom pnpm store inventory: %+v, %v", result.Packages, err)
+			}
 		})
+	}
+}
+
+func TestVMRejectsUnsafePNPMStorePaths(t *testing.T) {
+	for _, name := range []string{"../store", "/vendor/../store", "vendor/st ore", "vendor/\nstore", "//store"} {
+		if _, err := normalizeVMStorePaths([]string{name}); err == nil {
+			t.Errorf("accepted invalid virtual store path %q", name)
+		}
+	}
+}
+
+func TestVMProjectStore(t *testing.T) {
+	for config, expected := range map[string]string{
+		"virtual-store-dir = ../vendor/pnpm-store":   "vendor/pnpm-store",
+		"virtual-store-dir = \"/vendor/pnpm-store\"": "vendor/pnpm-store",
+		"virtual-store-dir = ../../outside":          "",
+		"virtual-store-dir = /../../outside":         "",
+		"virtual-store-dir = ${TOKEN}/../store":      "",
+		"//registry.example/:_authToken=secret":      "",
+	} {
+		if got := vmProjectStore("app", []byte(config)); got != expected {
+			t.Errorf("vmProjectStore(%q) = %q, want %q", config, got, expected)
+		}
 	}
 }

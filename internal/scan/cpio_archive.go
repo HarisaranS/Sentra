@@ -84,7 +84,7 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 			return Result{}, err
 		}
 		regular := entry.mode&0170000 == 0100000
-		keep := regular && !excludedPath(name)
+		keep := regular && (!excludedPath(name) || installedNPMName(name) != "")
 		if keep {
 			if name == "." || paths[name] {
 				return Result{}, errors.New("invalid or duplicate CPIO member path")

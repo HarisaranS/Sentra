@@ -169,6 +169,9 @@ func TestDistrolessRootFSAndArchives(t *testing.T) {
 		"etc/os-release":                              "ID=debian\nVERSION_ID=13\n",
 		"var/lib/dpkg/status.d/libtest:amd64":         "Package: libtest\nVersion: 1.2-3\nArchitecture: amd64\n",
 		"var/lib/dpkg/status.d/libtest:amd64.md5sums": "fixture checksum data\n",
+		"node_modules/@fixture/pkg/package.json":      `{"name":"@fixture/pkg","version":"2.0.1","license":"MIT"}`,
+		"node_modules/unmatched/package.json":         `{"name":"other","version":"1.0.0"}`,
+		"node_modules/@fixture/pkg/data.txt":          "-----BEGIN PRIVATE KEY-----",
 	}
 	root := t.TempDir()
 	var tarBytes, zipBytes bytes.Buffer
@@ -203,10 +206,21 @@ func TestDistrolessRootFSAndArchives(t *testing.T) {
 	}
 	check := func(t *testing.T, result Result, err error) {
 		t.Helper()
-		if err != nil || len(result.Packages) != 1 {
+		if err != nil || len(result.Packages) != 2 || len(result.Findings) != 0 {
 			t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
 		}
-		p := result.Packages[0]
+		var p Package
+		for _, pkg := range result.Packages {
+			switch pkg.Ecosystem {
+			case "npm":
+				if pkg.Name != "@fixture/pkg" || pkg.Version != "2.0.1" || pkg.License != "MIT" ||
+					pkg.Source != "node_modules/@fixture/pkg/package.json" {
+					t.Fatalf("unexpected npm inventory: %+v", pkg)
+				}
+			case "deb:debian:13":
+				p = pkg
+			}
+		}
 		if p.Name != "libtest" || p.Version != "1.2-3" || p.Architecture != "amd64" ||
 			p.Ecosystem != "deb:debian:13" || p.Source != "var/lib/dpkg/status.d/libtest:amd64" {
 			t.Fatalf("unexpected inventory: %+v", p)
@@ -214,6 +228,10 @@ func TestDistrolessRootFSAndArchives(t *testing.T) {
 	}
 	rootResult, err := RootFS(ctx, root)
 	check(t, rootResult, err)
+	source, err := Directory(ctx, root)
+	if err != nil || len(source.Packages) != 0 {
+		t.Fatalf("source scan included installed npm packages: %+v, %v", source.Packages, err)
+	}
 	for name, data := range map[string][]byte{"root.tar": tarBytes.Bytes(), "root.zip": zipBytes.Bytes()} {
 		t.Run(name, func(t *testing.T) {
 			filename := filepath.Join(t.TempDir(), name)

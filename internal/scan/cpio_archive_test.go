@@ -39,6 +39,7 @@ func TestCPIOInventoryAndIntegrity(t *testing.T) {
 		{"ok", "bundled.egg-info/PKG-INFO", metadata, true, true},
 		{"corrupt", "bundled.egg-info/PKG-INFO", metadata, false, false},
 		{"traversal", "../bundled.egg-info/PKG-INFO", metadata, true, false},
+		{"npm", "node_modules/bundled/package.json", `{"name":"bundled","version":"3.2.1"}`, true, true},
 		{"distroless", "var/lib/dpkg/status.d/bundled", "Package: bundled\nVersion: 3.2.1\nArchitecture: amd64\n", true, true},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {

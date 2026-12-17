@@ -85,6 +85,7 @@ func Infrastructure(ctx context.Context, root string) (Result, error) {
 
 func walkDirectory(ctx context.Context, root string, inventoryOS, configurationOnly bool) (Result, error) {
 	var osMetadata osInventoryMetadata
+	var npmEntries, npmBytes int
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	info, err := os.Stat(root)
@@ -102,7 +103,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			return err
 		}
 		if entry.IsDir() {
-			if filename != root && (entry.Name() == ".git" || entry.Name() == "node_modules") {
+			if filename != root && (entry.Name() == ".git" || (!inventoryOS && entry.Name() == "node_modules")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -115,6 +116,17 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			return err
 		}
 		relative = filepath.ToSlash(relative)
+		var npmName string
+		if inventoryOS && excludedPath(relative) {
+			npmName = installedNPMName(relative)
+			if npmName == "" {
+				return nil
+			}
+			npmEntries++
+			if npmEntries > maxZIPScanEntries {
+				return errors.New("installed npm inventory exceeds the manifest count limit")
+			}
+		}
 		if configurationOnly {
 			extension := path.Ext(relative)
 			if extension != ".json" && extension != ".yaml" && extension != ".yml" && extension != ".tf" {
@@ -131,6 +143,17 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		data, oversized, err := readFile(filename, entry, limit)
 		if err != nil {
 			return fmt.Errorf("%q: %w", relative, err)
+		}
+		if npmName != "" {
+			if oversized {
+				result.SkippedLarge++
+				return nil
+			}
+			npmBytes += len(data)
+			if npmBytes > maxZIPExpandedBytes {
+				return errors.New("installed npm inventory exceeds the manifest byte limit")
+			}
+			return appendInstalledNPM(&result, npmName, relative, data)
 		}
 		if inventoryOS && osInventoryPath(relative) {
 			if oversized {

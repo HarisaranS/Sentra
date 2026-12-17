@@ -25,7 +25,7 @@ func TestGuestfishInventoryUsesBoundedDownloads(t *testing.T) {
 			response.WriteString("false\n")
 		}
 	}
-	response.WriteString("false\n")
+	response.WriteString(strings.Repeat("false\n", 1+2*len(vmNPMRoots)))
 	var commands bytes.Buffer
 	result, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response.String())), "xfs", directory)
 	if err != nil || len(result) != 1 || string(result[rpmLocations[0]+"/rpmdb.sqlite"]) != metadata ||
@@ -46,8 +46,8 @@ func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
 			const name = dpkgStatusDirectory + "/fixture"
 			const control = "Package: fixture\nArchitecture: amd64\nVersion: 2.1-1\n"
 			for file, content := range map[string]string{
-				"metadata":     control,
-				"status-names": "fixture.md5sums\x00fixture\x00bad\nname\x00",
+				"metadata":        control,
+				"inventory-names": "fixture.md5sums\x00fixture\x00bad\nname\x00",
 			} {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(content), 0600); err != nil {
 					t.Fatal(err)
@@ -56,9 +56,9 @@ func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
 			absent := strings.Repeat("false\n", len(inventoryPaths()))
 			response := absent
 			if fixture.root != "" {
-				response += "false\n" + absent
+				response += strings.Repeat("false\n", 1+2*len(vmNPMRoots)) + absent
 			}
-			response += fmt.Sprintf("true\nsentra-status-list-complete\ntrue\n%d\nsentra-download-complete\n", len(control))
+			response += fmt.Sprintf("true\nsentra-inventory-list-complete\ntrue\n%d\nsentra-download-complete\n", len(control)) + strings.Repeat("false\n", 2*len(vmNPMRoots))
 			var commands bytes.Buffer
 			data, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response)), fixture.kind, dir)
 			if err != nil || len(data) != 1 || string(data[name]) != control {

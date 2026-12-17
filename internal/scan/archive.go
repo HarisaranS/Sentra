@@ -133,7 +133,7 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 			return errors.New("ZIP archive contains duplicate regular entry paths")
 		}
 		seen[name] = true
-		if excludedPath(name) {
+		if excludedPath(name) && installedNPMName(name) == "" {
 			continue
 		}
 		location := prefix + name
@@ -187,6 +187,9 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 }
 
 func analyzeArchiveMember(ctx context.Context, name, location string, data []byte, nested bool, depth int, entryBudget *int, remaining *uint64, result *Result) error {
+	if npmName := installedNPMName(name); npmName != "" {
+		return appendInstalledNPM(result, npmName, location, data)
+	}
 	if nested {
 		if depth >= 3 {
 			return fmt.Errorf("%q: nested package archive depth exceeds the limit", location)

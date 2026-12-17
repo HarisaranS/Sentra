@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -100,7 +102,7 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 			return Result{}, errors.New("invalid or duplicate tar member path")
 		}
 		seen[name] = true
-		if excludedPath(name) {
+		if excludedPath(name) && installedNPMName(name) == "" {
 			continue
 		}
 		limit := fileLimit(name)
@@ -266,4 +268,37 @@ func npmTarPackage(source string, data []byte) (Package, bool) {
 		_ = json.Unmarshal(manifest.License, &license)
 	}
 	return Package{Ecosystem: "npm", Name: manifest.Name, Version: manifest.Version, License: license, Source: source}, true
+}
+
+// installedNPMName identifies a package manifest at a node_modules install path.
+func installedNPMName(name string) string {
+	if path.Base(name) != "package.json" {
+		return ""
+	}
+	parts := strings.Split(path.Dir(name), "/")
+	if slices.Contains(parts, ".git") {
+		return ""
+	}
+	index := len(parts) - 2
+	if index >= 1 && strings.HasPrefix(parts[index], "@") {
+		index--
+	}
+	if index < 0 || parts[index] != "node_modules" {
+		return ""
+	}
+	identity := strings.Join(parts[index+1:], "/")
+	if !npmTarName.MatchString(identity) {
+		return ""
+	}
+	return identity
+}
+
+func appendInstalledNPM(result *Result, name, location string, data []byte) error {
+	if pkg, ok := npmTarPackage(location, data); ok && pkg.Name == name {
+		if recordCount(*result) >= maxResultRecords {
+			return errors.New("installed npm inventory exceeds the scan record limit")
+		}
+		result.Packages = append(result.Packages, pkg)
+	}
+	return nil
 }

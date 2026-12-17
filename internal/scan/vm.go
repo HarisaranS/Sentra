@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -28,9 +29,13 @@ func VMDiskWithEROFS(ctx context.Context, filename, debugfs, erofs string) (Resu
 }
 
 // VMDiskWithTools scans with explicitly configured trusted local tools.
-func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish string) (Result, error) {
+func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish string, pnpmStores ...string) (Result, error) {
 	if runtime.GOOS != "linux" || !filepath.IsAbs(debugfs) || !filepath.IsAbs(erofs) || !filepath.IsAbs(guestfish) {
 		return Result{}, errors.New("VM disk scanning requires Linux and absolute filesystem tool paths")
+	}
+	stores, err := normalizeVMStorePaths(pnpmStores)
+	if err != nil {
+		return Result{}, err
 	}
 	file, err := openRegular(filename)
 	if err != nil {
@@ -102,7 +107,7 @@ func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish st
 				return Result{}, err
 			}
 		}
-		packages, err := scanVMFilesystem(ctx, partition.filesystem, debugfs, erofs, guestfish, source)
+		packages, err := scanVMFilesystem(ctx, partition.filesystem, debugfs, erofs, guestfish, source, stores...)
 		if source != disk {
 			err = errors.Join(err, source.Close(), os.Remove(source.Name()))
 		}
@@ -123,9 +128,9 @@ func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish st
 	return result, nil
 }
 
-func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish string, file *os.File) ([]Package, error) {
+func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish string, file *os.File, pnpmStores ...string) ([]Package, error) {
 	if kind == "xfs" || kind == "btrfs" {
-		data, err := readVMGuestFilesystem(ctx, guestfish, kind, file)
+		data, err := readVMGuestFilesystem(ctx, guestfish, kind, file, pnpmStores...)
 		if err != nil {
 			return nil, err
 		}
@@ -141,31 +146,9 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 			data[name] = raw
 			continue
 		}
-		output, diagnostic, err := debugfsRead(ctx, executable, file, "stat /"+name, 8192)
+		raw, err := readVMExtInventoryFile(ctx, executable, file, name)
 		if err != nil {
-			return nil, fmt.Errorf("inspect VM file %q: %w", name, err)
-		}
-		if strings.TrimSpace(diagnostic) == "/"+name+": File not found by ext2_lookup" {
-			continue
-		}
-		if strings.TrimSpace(diagnostic) != "" {
-			return nil, fmt.Errorf("could not inspect VM file %q", name)
-		}
-		header, _, _ := strings.Cut(string(output), "\n")
-		fields := strings.Fields(header)
-		if len(fields) < 4 || fields[0] != "Inode:" || fields[2] != "Type:" {
-			return nil, fmt.Errorf("unexpected VM file metadata for %q", name)
-		}
-		if fields[3] != "regular" {
-			continue
-		}
-		inode, err := strconv.ParseUint(fields[1], 10, 32)
-		if err != nil || inode == 0 {
-			return nil, fmt.Errorf("invalid VM inode for %q", name)
-		}
-		raw, diagnostic, err := debugfsRead(ctx, executable, file, fmt.Sprintf("cat <%d>", inode), osInventoryLimit(name))
-		if err != nil || strings.TrimSpace(diagnostic) != "" {
-			return nil, fmt.Errorf("could not read bounded VM metadata %q", name)
+			return nil, err
 		}
 		data[name] = raw
 	}
@@ -174,13 +157,85 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 			return nil, err
 		}
 	}
+	list := func(name string) ([]string, error) {
+		if kind == "ext" {
+			return listVMExtNPMDirectory(ctx, executable, file, name)
+		}
+		entries, err := listVMReadOnlyDirectory(ctx, kind, erofs, file, name)
+		if err != nil {
+			return nil, err
+		}
+		var names []string
+		for _, entry := range entries {
+			if entry.directory {
+				names = append(names, entry.name)
+			}
+		}
+		return names, nil
+	}
+	read := func(name string) ([]byte, error) {
+		if kind == "ext" {
+			return readVMExtInventoryFile(ctx, executable, file, name)
+		}
+		entries, err := listVMReadOnlyDirectory(ctx, kind, erofs, file, path.Dir(name))
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if !entry.directory && entry.name == path.Base(name) {
+				return readVMFilesystemFile(ctx, kind, erofs, file, name)
+			}
+		}
+		return nil, nil
+	}
+	if err := readVMNPMInventory(ctx, data, list, read, pnpmStores...); err != nil {
+		return nil, err
+	}
 	return vmInventory(ctx, data)
+}
+
+func readVMExtInventoryFile(ctx context.Context, executable string, file *os.File, name string) ([]byte, error) {
+	output, diagnostic, err := debugfsRead(ctx, executable, file, "stat /"+name, 8192)
+	if err != nil {
+		return nil, fmt.Errorf("inspect VM file %q: %w", name, err)
+	}
+	if strings.TrimSpace(diagnostic) == "/"+name+": File not found by ext2_lookup" {
+		return nil, nil
+	}
+	if strings.TrimSpace(diagnostic) != "" {
+		return nil, fmt.Errorf("could not inspect VM file %q", name)
+	}
+	header, _, _ := strings.Cut(string(output), "\n")
+	fields := strings.Fields(header)
+	if len(fields) < 4 || fields[0] != "Inode:" || fields[2] != "Type:" {
+		return nil, fmt.Errorf("unexpected VM file metadata for %q", name)
+	}
+	if fields[3] != "regular" {
+		return nil, nil
+	}
+	inode, err := strconv.ParseUint(fields[1], 10, 32)
+	if err != nil || inode == 0 {
+		return nil, fmt.Errorf("invalid VM inode for %q", name)
+	}
+	raw, diagnostic, err := debugfsRead(ctx, executable, file, fmt.Sprintf("cat <%d>", inode), osInventoryLimit(name))
+	if err != nil || strings.TrimSpace(diagnostic) != "" {
+		return nil, fmt.Errorf("could not read bounded VM metadata %q", name)
+	}
+	return raw, nil
 }
 
 func vmInventory(ctx context.Context, data map[string][]byte) ([]Package, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
-	if err := addOSInventory(ctx, &result, func(name string) []byte { return data[name] }, slices.Sorted(maps.Keys(data))...); err != nil {
+	names := slices.Sorted(maps.Keys(data))
+	if err := addOSInventory(ctx, &result, func(name string) []byte { return data[name] }, names...); err != nil {
 		return nil, err
+	}
+	for _, name := range names {
+		if npmName := installedNPMName(name); npmName != "" {
+			if err := appendInstalledNPM(&result, npmName, name, data[name]); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return result.Packages, nil
 }

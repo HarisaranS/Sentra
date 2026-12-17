@@ -116,10 +116,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	var debugfs, erofs, guestfish, aapt string
+	var pnpmStores []string
 	if args[0] == "mobile" {
 		flags.StringVar(&aapt, "aapt2", "", "absolute path to trusted Android AAPT2 for binary APK manifests")
 	}
 	if args[0] == "vm" {
+		flags.Func("pnpm-store", "additional pnpm virtual store path inside the VM disk (repeatable)", func(value string) error {
+			pnpmStores = append(pnpmStores, value)
+			return nil
+		})
 		flags.StringVar(&guestfish, "guestfish", "/usr/bin/guestfish", "absolute path to trusted guestfish for XFS and Btrfs")
 		flags.StringVar(&erofs, "dump-erofs", "/usr/bin/dump.erofs", "absolute path to trusted dump.erofs with --cat support")
 		flags.StringVar(&debugfs, "debugfs", "/usr/sbin/debugfs", "absolute path to the trusted e2fsprogs debugfs executable")
@@ -246,7 +251,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "rpm":
 		result, err = scan.RPMArtifact(ctx, root)
 	case "vm":
-		result, err = scan.VMDiskWithTools(ctx, root, debugfs, erofs, guestfish)
+		result, err = scan.VMDiskWithTools(ctx, root, debugfs, erofs, guestfish, pnpmStores...)
 	case "mobile":
 		result, err = scan.Mobile(ctx, root, aapt)
 	case "archive":

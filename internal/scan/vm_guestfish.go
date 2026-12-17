@@ -10,13 +10,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
-func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *os.File) (map[string][]byte, error) {
+func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *os.File, pnpmStores ...string) (map[string][]byte, error) {
 	if info, err := os.Stat(executable); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return nil, fmt.Errorf("a trusted executable guestfish is required at %s", executable)
 	}
@@ -73,7 +74,7 @@ func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *
 	}
 	lines := bufio.NewScanner(stdout)
 	lines.Buffer(make([]byte, 1024), 8192)
-	data, readErr := guestfishInventory(ctx, input, lines, kind, directory)
+	data, readErr := guestfishInventory(ctx, input, lines, kind, directory, pnpmStores...)
 	input.Close()
 	if readErr != nil {
 		cancel()
@@ -88,7 +89,7 @@ func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *
 	return data, nil
 }
 
-func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scanner, kind, directory string) (map[string][]byte, error) {
+func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scanner, kind, directory string, pnpmStores ...string) (map[string][]byte, error) {
 	query := func(request string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -145,6 +146,38 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 
 		return data, nil
 	}
+	list := func(remote string) ([]string, error) {
+		exists, err := query("is-dir " + remote + " followsymlinks:false")
+		if err != nil || exists == "false" {
+			return nil, err
+		}
+		if exists != "true" {
+			return nil, errors.New("unexpected guestfish directory status")
+		}
+		local := filepath.Join(directory, "inventory-names")
+		const done = "sentra-inventory-list-complete"
+		confirmation, err := query("ls0 " + remote + " " + local + "\necho " + done)
+		if err != nil {
+			return nil, err
+		}
+		if confirmation != done {
+			return nil, errors.New("unexpected guestfish directory response")
+		}
+		raw, err := readLocal(local, maxSourceBytes)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Remove(local); err != nil {
+			return nil, err
+		}
+		if len(raw) == 0 {
+			return nil, nil
+		}
+		if raw[len(raw)-1] != 0 {
+			return nil, errors.New("incomplete guestfish directory response")
+		}
+		return strings.Split(string(raw[:len(raw)-1]), "\x00"), nil
+	}
 	roots := []string{""}
 	if kind == "btrfs" {
 		roots = append(roots, "/root", "/@")
@@ -161,59 +194,50 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 			}
 		}
 		if result[dpkgStatus] == nil {
-			remote := root + "/" + dpkgStatusDirectory
-			exists, err := query("is-dir " + remote + " followsymlinks:false")
+			names, err := list(root + "/" + dpkgStatusDirectory)
 			if err != nil {
 				return nil, err
 			}
-			switch exists {
-			case "true":
-				local := filepath.Join(directory, "status-names")
-				const done = "sentra-status-list-complete"
-				confirmation, err := query("ls0 " + remote + " " + local + "\necho " + done)
+			var metadata osInventoryMetadata
+			count := 0
+			for _, base := range names {
+				name := dpkgStatusDirectory + "/" + base
+				if !isDebStatusFragment(name) {
+					continue
+				}
+				count++
+				if count > maxVMStatusFragments {
+					return nil, errors.New("VM Debian status directory exceeds the file count limit")
+				}
+				data, err := read(root, name, " followsymlinks:false")
 				if err != nil {
 					return nil, err
 				}
-				if confirmation != done {
-					return nil, errors.New("unexpected guestfish directory response")
+				if data == nil {
+					continue
 				}
-				raw, err := readLocal(local, maxSourceBytes)
-				if err != nil {
+				if err := metadata.store(name, data); err != nil {
 					return nil, err
 				}
-				if err := os.Remove(local); err != nil {
-					return nil, err
-				}
-				if len(raw) != 0 && raw[len(raw)-1] != 0 {
-					return nil, errors.New("incomplete guestfish directory response")
-				}
-				var metadata osInventoryMetadata
-				count := 0
-				for base := range strings.SplitSeq(string(raw), "\x00") {
-					name := dpkgStatusDirectory + "/" + base
-					if !isDebStatusFragment(name) {
-						continue
-					}
-					count++
-					if count > maxVMStatusFragments {
-						return nil, errors.New("VM Debian status directory exceeds the file count limit")
-					}
-					data, err := read(root, name, " followsymlinks:false")
-					if err != nil {
-						return nil, err
-					}
-					if data == nil {
-						continue
-					}
-					if err := metadata.store(name, data); err != nil {
-						return nil, err
-					}
-					result[name] = data
-				}
-			case "false":
-			default:
-				return nil, errors.New("unexpected guestfish directory status")
+				result[name] = data
 			}
+		}
+		listNPM := func(name string) ([]string, error) { return list(root + "/" + name) }
+		readNPM := func(name string) ([]byte, error) {
+			if path.Base(name) == ".npmrc" {
+				return read(root, name, " followsymlinks:false")
+			}
+			exists, err := query("is-dir " + root + "/" + path.Dir(name) + " followsymlinks:false")
+			if err != nil || exists == "false" {
+				return nil, err
+			}
+			if exists != "true" {
+				return nil, errors.New("unexpected guestfish npm package directory status")
+			}
+			return read(root, name, " followsymlinks:false")
+		}
+		if err := readVMNPMInventory(ctx, result, listNPM, readNPM, pnpmStores...); err != nil {
+			return nil, err
 		}
 		for name := range result {
 			if name != etcRelease && name != osRelease {

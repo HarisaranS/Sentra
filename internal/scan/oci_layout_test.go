@@ -231,17 +231,19 @@ func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
 	files := make(map[string]imageFile)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	if err := applyLayer(ctx, layer(map[string][]byte{
-		"app/demo.jar":                  jar.Bytes(),
-		"var/lib/dpkg/status.d/example": []byte("Package: example\nArchitecture: amd64\nVersion: 1.2-3\n"),
+		"app/demo.jar": jar.Bytes(),
+		"app/node_modules/@scope/demo/package.json": []byte(`{"name":"@scope/demo","version":"2.0.1","license":"MIT"}`),
+		"app/node_modules/alias/package.json":       []byte(`{"name":"other","version":"1.0.0"}`),
+		"var/lib/dpkg/status.d/example":             []byte("Package: example\nArchitecture: amd64\nVersion: 1.2-3\n"),
 	}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err := imageResult(ctx, files)
-	if err != nil || len(result.Packages) != 2 || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
+	if err != nil || len(result.Packages) != 3 || result.Packages[1].Name != "@scope/demo" || result.Packages[1].Version != "2.0.1" || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
 		len(result.Licenses) != 1 || result.Licenses[0].Expression != "MIT" {
 		t.Fatalf("unexpected image inventory: %+v, %v", result, err)
 	}
-	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil, "var/lib/dpkg/status.d/.wh.example": nil}), files, &budget); err != nil {
+	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil, "var/lib/dpkg/status.d/.wh.example": nil, "app/.wh.node_modules": nil}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err = imageResult(ctx, files)
