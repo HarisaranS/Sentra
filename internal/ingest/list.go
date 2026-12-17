@@ -52,7 +52,7 @@ func (r repository) session(w http.ResponseWriter, req *http.Request) {
 func (r repository) list(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		scope := readData
-		if kind == "audit" {
+		if kind == "audit" || kind == "audit-replay" {
 			scope = readAudit
 		}
 		account, ok := r.authorize(w, req, scope)
@@ -97,14 +97,14 @@ func listOptions(req *http.Request) (int, listRow, error) {
 func (r repository) listObjects(directory, kind string, limit int, cursor listRow) ([]listRow, string, error) {
 	prefix := ""
 	switch kind {
-	case "audit":
+	case "audit", "audit-replay":
 		prefix = "audit-"
 	case "runtime":
 		prefix = "runtime-"
 	case "waiver":
 		prefix = "waiver-"
 	}
-	rows, err := r.objectPage(directory, prefix, limit+1, cursor)
+	rows, err := r.orderedObjectPage(directory, prefix, limit+1, cursor, kind == "audit-replay")
 	if err != nil {
 		return nil, "", err
 	}
@@ -114,7 +114,7 @@ func (r repository) listObjects(directory, kind string, limit int, cursor listRo
 		last := rows[limit-1]
 		next = fmt.Sprintf("%d.%s", last.StoredAt.UnixNano(), last.ID)
 	}
-	if kind == "audit" {
+	if kind == "audit" || kind == "audit-replay" {
 		for index := range rows {
 			row := &rows[index]
 			data, err := r.read(filepath.Join(directory, prefix+row.ID))
@@ -156,8 +156,21 @@ func (r repository) listObjects(directory, kind string, limit int, cursor listRo
 }
 
 func (r repository) objectPage(directory, prefix string, limit int, cursor listRow) ([]listRow, error) {
+	return r.orderedObjectPage(directory, prefix, limit, cursor, false)
+}
+
+func (r repository) orderedObjectPage(directory, prefix string, limit int, cursor listRow, oldestFirst bool) ([]listRow, error) {
 	if r.db != nil {
-		return r.databasePage(directory, prefix, limit, cursor)
+		return r.databasePage(directory, prefix, limit, cursor, oldestFirst)
+	}
+	compare := compareRows
+	if oldestFirst {
+		compare = func(a, b listRow) int {
+			if order := a.StoredAt.Compare(b.StoredAt); order != 0 {
+				return order
+			}
+			return cmp.Compare(a.ID, b.ID)
+		}
 	}
 	rows := make([]listRow, 0, limit)
 	err := r.entries(directory, func(entry storedObject) error {
@@ -166,10 +179,10 @@ func (r repository) objectPage(directory, prefix string, limit int, cursor listR
 			return nil
 		}
 		row := listRow{ID: id, StoredAt: entry.time.UTC()}
-		if cursor.ID != "" && compareRows(row, cursor) <= 0 {
+		if cursor.ID != "" && compare(row, cursor) <= 0 {
 			return nil
 		}
-		index, _ := slices.BinarySearchFunc(rows, row, compareRows)
+		index, _ := slices.BinarySearchFunc(rows, row, compare)
 		if index < limit {
 			rows = slices.Insert(rows, index, row)
 			if len(rows) > limit {

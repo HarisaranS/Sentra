@@ -21,7 +21,7 @@ type auditWebhookRow struct {
 	} `json:"audit"`
 }
 
-func dispatchAuditWebhooks(ctx context.Context, client *http.Client, configFile string, now time.Time) error {
+func dispatchAuditWebhooks(ctx context.Context, client *http.Client, configFile, stateFile string, now time.Time) error {
 	raw, err := readPublisherFile(configFile, 64<<10, true)
 	if err != nil {
 		return err
@@ -29,6 +29,15 @@ func dispatchAuditWebhooks(ctx context.Context, client *http.Client, configFile 
 	var config webhookDispatchConfig
 	if decodeWebhookDocument(raw, &config) != nil || config.AuditFeed == nil || len(config.Subscriptions) == 0 || len(config.Subscriptions) > 32 {
 		return errors.New("expected audit_feed and one to 32 subscriptions")
+	}
+	if stateFile != "" {
+		return withAuditCheckpoint(stateFile, raw, func(cursor string, save func(string) error) error {
+			return replayAuditPages(cursor, func(query url.Values) ([]byte, error) {
+				return config.AuditFeed.fetch(ctx, "/v1/audit/replay", query)
+			}, func(events []auditWebhookRow) error {
+				return sendAuditWebhooks(ctx, client, config.Subscriptions, events)
+			}, save)
+		})
 	}
 	events, err := recentAuditEvents(now, func(query url.Values) ([]byte, error) {
 		return config.AuditFeed.fetch(ctx, "/v1/audit", query)

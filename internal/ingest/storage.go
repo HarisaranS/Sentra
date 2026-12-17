@@ -162,17 +162,21 @@ func visitFileEntries(directory *os.File, visit func(storedObject) error) error 
 	}
 }
 
-func (r repository) databasePage(directory, prefix string, limit int, cursor listRow) ([]listRow, error) {
+func (r repository) databasePage(directory, prefix string, limit int, cursor listRow, oldestFirst bool) ([]listRow, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var after any
 	if cursor.ID != "" {
 		after = cursor.StoredAt
 	}
+	operator, direction := "<", "DESC"
+	if oldestFirst {
+		operator, direction = ">", "ASC"
+	}
 	data, err := r.db.QueryContext(ctx, `SELECT name, stored_at FROM sentra_objects_v1
 		WHERE namespace=$1 AND name COLLATE "C" ~ $2
-		AND ($3::timestamptz IS NULL OR stored_at < $3 OR (stored_at=$3 AND name COLLATE "C" > $4))
-		ORDER BY stored_at DESC, name COLLATE "C" LIMIT $5`,
+		AND ($3::timestamptz IS NULL OR stored_at `+operator+` $3 OR (stored_at=$3 AND name COLLATE "C" > $4))
+		ORDER BY stored_at `+direction+`, name COLLATE "C" LIMIT $5`,
 		directory, "^"+prefix+"[a-f0-9]{64}$", after, prefix+cursor.ID, limit)
 	if err != nil {
 		return nil, err

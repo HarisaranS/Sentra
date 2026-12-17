@@ -46,6 +46,7 @@ var webhookEventType = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}(\.[a-z][a-z0-9-
 func runWebhookDispatch(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("sentra webhook-dispatch", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	state := flags.String("state", "", "private audit replay checkpoint path")
 	audit := flags.Bool("audit", false, "deliver recent durable server audit events")
 	config := flags.String("config", "", "trusted operator subscription file")
 	if err := flags.Parse(args); err != nil {
@@ -54,7 +55,7 @@ func runWebhookDispatch(ctx context.Context, args []string, stderr io.Writer) in
 		}
 		return 2
 	}
-	if *config == "" || flags.NArg() > 1 || *audit && flags.NArg() != 0 {
+	if *config == "" || flags.NArg() > 1 || *audit && flags.NArg() != 0 || !*audit && *state != "" {
 		fmt.Fprintln(stderr, "expected --config and optionally one local JSON event")
 		return 2
 	}
@@ -62,7 +63,7 @@ func runWebhookDispatch(ctx context.Context, args []string, stderr io.Writer) in
 	defer cancel()
 	var err error
 	if *audit {
-		err = dispatchAuditWebhooks(ctx, webhookHTTPClient(nil), *config, time.Now())
+		err = dispatchAuditWebhooks(ctx, webhookHTTPClient(nil), *config, *state, time.Now())
 	} else {
 		err = dispatchWebhook(ctx, webhookHTTPClient(nil), *config, flags.Arg(0))
 	}
@@ -186,9 +187,10 @@ func (config webhookDispatchConfig) fetchWaiverFeed(ctx context.Context) ([]byte
 
 func (feed webhookFeedConfig) fetch(ctx context.Context, endpoint string, query url.Values) ([]byte, error) {
 	target, err := httpsWebhookURL(feed.URL)
-	if err != nil || target.Path != endpoint || target.RawQuery != "" {
+	if err != nil || (target.Path != endpoint && !(endpoint == "/v1/audit/replay" && target.Path == "/v1/audit")) || target.RawQuery != "" {
 		return nil, fmt.Errorf("feed URL must address %s without a query", endpoint)
 	}
+	target.Path, target.RawPath = endpoint, ""
 	target.RawQuery = query.Encode()
 	token, err := readPublisherFile(feed.Token, 4096, true)
 	if err != nil {

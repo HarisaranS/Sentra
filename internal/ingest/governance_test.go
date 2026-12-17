@@ -92,3 +92,25 @@ func TestSCIMGroupMembershipLifecycle(t *testing.T) {
 		t.Fatalf("recreate: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestAuditReplayUsesAscendingTenantCursor(t *testing.T) {
+	repo, run := governanceFixture(t)
+	directory := filepath.Join(repo.root, "demo")
+	for _, id := range []string{strings.Repeat("b", 64), strings.Repeat("a", 64)} {
+		if _, err := repo.store(directory, "audit-"+id, []byte(`{"action":"report-uploaded"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, next, err := repo.listObjects(directory, "audit-replay", 1, listRow{})
+	if err != nil || len(rows) != 1 || next == "" {
+		t.Fatalf("first replay page: %+v cursor=%q err=%v", rows, next, err)
+	}
+	older := rows[0]
+	rows, _, err = repo.listObjects(directory, "audit-replay", 1, older)
+	if err != nil || len(rows) != 1 || rows[0].ID == older.ID || rows[0].StoredAt.Before(older.StoredAt) {
+		t.Fatalf("next replay page: %+v err=%v", rows, err)
+	}
+	if response := run(repo.list("audit-replay"), "GET", "p", "", ""); response.Code != 403 {
+		t.Fatalf("audit replay allowed a provisioner: %d", response.Code)
+	}
+}
