@@ -85,6 +85,7 @@ func Infrastructure(ctx context.Context, root string) (Result, error) {
 
 func walkDirectory(ctx context.Context, root string, inventoryOS, configurationOnly bool) (Result, error) {
 	var osMetadata osInventoryMetadata
+	var workspaces []string
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	info, err := os.Stat(root)
@@ -115,6 +116,9 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			return err
 		}
 		relative = filepath.ToSlash(relative)
+		if !inventoryOS && !configurationOnly && path.Base(relative) == pnpmWorkspaceMarker {
+			workspaces = append(workspaces, path.Dir(relative))
+		}
 		var npmName string
 		if inventoryOS && excludedPath(relative) {
 			npmName = installedNPMName(relative)
@@ -181,6 +185,8 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		if err := osMetadata.addTo(ctx, &result); err != nil {
 			return Result{}, err
 		}
+	} else if err := addLocalWorkspaceInventory(ctx, root, workspaces, &result); err != nil {
+		return Result{}, err
 	}
 	return result, nil
 }

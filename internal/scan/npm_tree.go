@@ -3,8 +3,12 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -87,4 +91,104 @@ func (tree *npmTreeMetadata) addTo(ctx context.Context, result *Result) error {
 		}
 	}
 	return nil
+}
+
+// addLocalWorkspaceInventory opens only workspace files and package manifests
+// selected by the matcher. The source walk can continue skipping dependency trees.
+func addLocalWorkspaceInventory(ctx context.Context, root string, workspaces []string, result *Result) error {
+	if len(workspaces) == 0 {
+		return nil
+	}
+	if len(workspaces) > 128 {
+		return errors.New("too many pnpm workspaces in the scan")
+	}
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer tree.Close()
+
+	list := func(name string) ([]string, error) {
+		dir, err := openLocalNPMPath(tree, name, true)
+		if err != nil || dir == nil {
+			return nil, err
+		}
+		defer dir.Close()
+		entries, err := dir.ReadDir(maxZIPScanEntries + 1)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if len(entries) > maxZIPScanEntries {
+			return nil, errors.New("npm workspace directory exceeds the entry limit")
+		}
+		var names []string
+		for _, entry := range entries {
+			if entry.IsDir() && entry.Name() != ".git" {
+				names = append(names, entry.Name())
+			}
+		}
+		return names, nil
+	}
+	read := func(name string) ([]byte, error) {
+		file, err := openLocalNPMPath(tree, name, false)
+		if err != nil || file == nil {
+			return nil, err
+		}
+		defer file.Close()
+		data, err := io.ReadAll(io.LimitReader(file, maxSourceBytes+1))
+		if len(data) > maxSourceBytes {
+			return nil, fmt.Errorf("npm workspace metadata %q exceeds the file limit", name)
+		}
+		return data, err
+	}
+	selected := make(map[string][]byte)
+	if err := readNPMProjects(ctx, selected, list, read, workspaces, nil, nil); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		if err := appendInstalledNPM(result, installedNPMName(name), name, selected[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func openLocalNPMPath(tree *os.Root, name string, directory bool) (*os.File, error) {
+	var current string
+	parts := strings.Split(name, "/")
+	var info os.FileInfo
+	for index, part := range parts {
+		if part == ".git" || part == ".." {
+			return nil, nil
+		}
+		current = path.Join(current, part)
+		entry, err := tree.Lstat(filepath.FromSlash(current))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if index < len(parts)-1 || directory {
+			if !entry.IsDir() {
+				return nil, nil
+			}
+		} else if !entry.Mode().IsRegular() {
+			return nil, nil
+		}
+		info = entry
+	}
+	file, err := tree.Open(filepath.FromSlash(current))
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		file.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("npm workspace path %q changed during scan", name)
+	}
+	return file, nil
 }

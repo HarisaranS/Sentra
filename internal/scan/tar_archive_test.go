@@ -242,9 +242,23 @@ func TestDistrolessRootFSAndArchives(t *testing.T) {
 	}
 	rootResult, err := RootFS(ctx, root)
 	check(t, rootResult, err)
+	decoyDir := filepath.Join(root, "opt/custom/uninstalled")
+	if err := os.MkdirAll(decoyDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(decoyDir, "package.json"), []byte(`{"name":"sideload","version":"1.0.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	memberModules := filepath.Join(root, "opt/custom/packages/member/node_modules")
+	if err := os.MkdirAll(memberModules, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(decoyDir, filepath.Join(memberModules, "sideload")); err != nil {
+		t.Fatal(err)
+	}
 	source, err := Directory(ctx, root)
-	if err != nil || len(source.Packages) != 0 {
-		t.Fatalf("source scan included installed npm packages: %+v, %v", source.Packages, err)
+	if err != nil || len(source.Packages) != 1 || source.Packages[0].Name != "dep" {
+		t.Fatalf("unexpected source workspace inventory: %+v, %v", source.Packages, err)
 	}
 	for name, data := range map[string][]byte{"root.tar": tarBytes.Bytes(), "root.zip": zipBytes.Bytes()} {
 		t.Run(name, func(t *testing.T) {
