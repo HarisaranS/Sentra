@@ -741,7 +741,7 @@ sentra sbom --db advisories.json --vex reviewed.openvex.json \
   --fail-on-vulnerability sentra-bom.json
 ```
 
-JSON SBOM exports in CycloneDX and SPDX retain a single declared subject, explicit relationships between local components, and separate component occurrences from a supported SBOM input. Exported references are local to the resulting document. Edges to missing components are omitted. The OpenVEX document remains an explicit input on the next scan. Sentra leaves the dependency graph empty when the input supplies only a package inventory.
+JSON SBOM exports in CycloneDX and SPDX retain a single declared subject, explicit relationships between local components, and separate component occurrences from a supported SBOM input. Exported references are local to the resulting document. Edges to missing components are omitted. The OpenVEX document remains an explicit input on the next scan. Filesystem scans can also emit a dependency graph for a standalone npm project with a versioned root and a v2 or v3 lockfile. Sentra resolves declared dependencies using the locked installation paths. Workspace links and scans with inventory from multiple sources fall back to a flat inventory.
 
 ## Import an OpenVEX assessment
 

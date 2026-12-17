@@ -350,3 +350,52 @@ func TestOpenVEXGeneratedSBOMRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenVEXNPMGeneratedSBOM(t *testing.T) {
+	root, fixtures := t.TempDir(), t.TempDir()
+	const lock = `{"lockfileVersion":3,"packages":{
+		"":{"name":"@example/app","version":"2.0.0","dependencies":{"wrapper":"^1.0.0"}},
+		"node_modules/wrapper":{"version":"1.0.0","dependencies":{"demo":"1.0.0","hoisted":"1.0.0"}},
+		"node_modules/wrapper/node_modules/demo":{"version":"1.0.0"},
+		"node_modules/hoisted":{"version":"1.0.0"},
+		"node_modules/demo":{"version":"2.0.0"}
+	}}`
+	testFile(t, root, "package-lock.json", []byte(lock))
+	db := testFile(t, fixtures, "db.json", []byte(`{"schema_version":1,"advisories":[{"id":"CVE-TEST","ecosystem":"npm","package":"demo","affected_versions":["1.0.0","2.0.0"],"severity":"high"}]}`))
+	vex := testFile(t, fixtures, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/npm","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"CVE-TEST"},"status":"fixed","products":[
+			{"@id":"pkg:npm/%40example/app@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"},{"@id":"pkg:npm/demo@2.0.0"}]}]}]}`))
+	for _, format := range []string{"cyclonedx", "spdx"} {
+		t.Run(format, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(context.Background(), []string{"fs", "--format", format, root}, &stdout, &stderr); code != 0 {
+				t.Fatalf("filesystem scan exit %d: %s", code, &stderr)
+			}
+			bom := testFile(t, fixtures, format+".json", stdout.Bytes())
+			result, err := scan.SBOM(bom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph := result.SBOMGraph()
+			if graph == nil || graph.Subject.Package.Name != "@example/app" || len(graph.Components) != 4 {
+				t.Fatalf("missing npm graph or inventory: %+v", graph)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != 1 {
+				t.Fatalf("round trip should retain the unused copy as active, got %d: %s", code, &stderr)
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 2 {
+				t.Fatalf("missing npm findings: %s", &stdout)
+			}
+			for _, item := range *result.Vulnerabilities {
+				if (item.VEX != nil) != (item.Package.Version == "1.0.0") {
+					t.Fatalf("wrong installed version in product scope: %+v", item)
+				}
+			}
+		})
+	}
+}

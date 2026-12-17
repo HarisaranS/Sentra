@@ -90,6 +90,8 @@ func Infrastructure(ctx context.Context, root string) (Result, error) {
 func walkDirectory(ctx context.Context, root string, inventoryOS, configurationOnly bool) (Result, error) {
 	var osMetadata osInventoryMetadata
 	var workspaces []string
+	var rootNPMLock []byte
+	var rootNPMSource string
 	installedNuGet := make(map[string]Package)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
@@ -152,6 +154,10 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		data, oversized, err := readFile(filename, entry, limit)
 		if err != nil {
 			return fmt.Errorf("%q: %w", relative, err)
+		}
+		if !configurationOnly && !inventoryOS && !oversized &&
+			(relative == "package-lock.json" || relative == "npm-shrinkwrap.json") {
+			rootNPMLock, rootNPMSource = data, relative
 		}
 		if !configurationOnly && !inventoryOS {
 			if !oversized && isNuGetCacheDiscoveryMetadata(relative) {
@@ -229,6 +235,11 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			func(name string) []byte { return osMetadata.files[name] }, slices.Sorted(maps.Keys(osMetadata.files))); err != nil {
 			return Result{}, err
 		}
+	}
+	if rootNPMLock != nil && !slices.ContainsFunc(result.Packages, func(pkg Package) bool {
+		return pkg.Source != rootNPMSource
+	}) {
+		result.sbomVEX = npmLockSBOM(rootNPMLock)
 	}
 	return result, nil
 }
