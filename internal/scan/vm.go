@@ -30,13 +30,29 @@ func VMDiskWithEROFS(ctx context.Context, filename, debugfs, erofs string) (Resu
 
 // VMDiskWithTools scans with explicitly configured trusted local tools.
 func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish string, pnpmStores ...string) (Result, error) {
+	return VMDiskWithCachePaths(ctx, filename, debugfs, erofs, guestfish, VMCachePaths{PNPM: pnpmStores})
+}
+
+// VMCachePaths lists additional cache locations inside the VM filesystem.
+type VMCachePaths struct {
+	PNPM  []string
+	NuGet []string
+}
+
+// VMDiskWithCachePaths scans the standard and additional cache locations.
+func VMDiskWithCachePaths(ctx context.Context, filename, debugfs, erofs, guestfish string, paths VMCachePaths) (Result, error) {
 	if runtime.GOOS != "linux" || !filepath.IsAbs(debugfs) || !filepath.IsAbs(erofs) || !filepath.IsAbs(guestfish) {
 		return Result{}, errors.New("VM disk scanning requires Linux and absolute filesystem tool paths")
 	}
-	stores, err := normalizeVMStorePaths(pnpmStores)
+	pnpmStores, err := normalizeVMStorePaths(paths.PNPM)
 	if err != nil {
 		return Result{}, err
 	}
+	nugetCaches, err := normalizeVMInventoryPaths(paths.NuGet, "NuGet cache")
+	if err != nil {
+		return Result{}, err
+	}
+	paths = VMCachePaths{PNPM: pnpmStores, NuGet: nugetCaches}
 	file, err := openRegular(filename)
 	if err != nil {
 		return Result{}, err
@@ -107,7 +123,7 @@ func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish st
 				return Result{}, err
 			}
 		}
-		packages, err := scanVMFilesystem(ctx, partition.filesystem, debugfs, erofs, guestfish, source, stores...)
+		packages, err := scanVMFilesystem(ctx, partition.filesystem, debugfs, erofs, guestfish, source, paths)
 		if source != disk {
 			err = errors.Join(err, source.Close(), os.Remove(source.Name()))
 		}
@@ -128,9 +144,9 @@ func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish st
 	return result, nil
 }
 
-func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish string, file *os.File, pnpmStores ...string) ([]Package, error) {
+func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish string, file *os.File, paths VMCachePaths) ([]Package, error) {
 	if kind == "xfs" || kind == "btrfs" {
-		data, err := readVMGuestFilesystem(ctx, guestfish, kind, file, pnpmStores...)
+		data, err := readVMGuestFilesystem(ctx, guestfish, kind, file, paths)
 		if err != nil {
 			return nil, err
 		}
@@ -188,10 +204,10 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		}
 		return nil, nil
 	}
-	if err := readVMNPMInventory(ctx, data, list, read, pnpmStores...); err != nil {
+	if err := readVMNPMInventory(ctx, data, list, read, paths.PNPM...); err != nil {
 		return nil, err
 	}
-	if err := readVMNuGetCache(ctx, data, list, read); err != nil {
+	if err := readVMNuGetCache(ctx, data, list, read, paths.NuGet...); err != nil {
 		return nil, err
 	}
 	return vmInventory(ctx, data)

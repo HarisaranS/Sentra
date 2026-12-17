@@ -116,13 +116,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	var debugfs, erofs, guestfish, aapt string
-	var pnpmStores []string
+	var vmCaches scan.VMCachePaths
 	if args[0] == "mobile" {
 		flags.StringVar(&aapt, "aapt2", "", "absolute path to trusted Android AAPT2 for binary APK manifests")
 	}
 	if args[0] == "vm" {
 		flags.Func("pnpm-store", "additional pnpm virtual store path inside the VM disk (repeatable)", func(value string) error {
-			pnpmStores = append(pnpmStores, value)
+			vmCaches.PNPM = append(vmCaches.PNPM, value)
+			return nil
+		})
+		flags.Func("nuget-cache", "additional NuGet global packages path inside the VM disk (repeatable)", func(value string) error {
+			vmCaches.NuGet = append(vmCaches.NuGet, value)
 			return nil
 		})
 		flags.StringVar(&guestfish, "guestfish", "/usr/bin/guestfish", "absolute path to trusted guestfish for XFS and Btrfs")
@@ -251,7 +255,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "rpm":
 		result, err = scan.RPMArtifact(ctx, root)
 	case "vm":
-		result, err = scan.VMDiskWithTools(ctx, root, debugfs, erofs, guestfish, pnpmStores...)
+		result, err = scan.VMDiskWithCachePaths(ctx, root, debugfs, erofs, guestfish, vmCaches)
 	case "mobile":
 		result, err = scan.Mobile(ctx, root, aapt)
 	case "archive":

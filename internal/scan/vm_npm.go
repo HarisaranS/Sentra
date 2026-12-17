@@ -20,18 +20,22 @@ var vmStoreComponent = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,255}$`)
 var pnpmVirtualStoreKey = regexp.MustCompile(`^@?[a-z0-9][A-Za-z0-9+._@-]*@[A-Za-z0-9+._@-]+$`)
 
 func normalizeVMStorePaths(stores []string) ([]string, error) {
+	return normalizeVMInventoryPaths(stores, "pnpm store")
+}
+
+func normalizeVMInventoryPaths(stores []string, label string) ([]string, error) {
 	if len(stores) > 32 {
-		return nil, errors.New("VM scanning accepts at most 32 custom pnpm stores")
+		return nil, errors.New("VM scanning accepts at most 32 custom paths per cache type")
 	}
 	paths := make([]string, 0, len(stores))
 	for _, store := range stores {
 		name := strings.TrimPrefix(store, "/")
 		if name == "" || len(name) > 4096 || path.Clean(name) != name {
-			return nil, errors.New("pnpm store must be a canonical path inside the VM filesystem")
+			return nil, errors.New(label + " must be a canonical path inside the VM filesystem")
 		}
 		for _, component := range strings.Split(name, "/") {
 			if !vmStoreComponent.MatchString(component) || component == "." || component == ".." {
-				return nil, errors.New("pnpm store contains an unsupported path component")
+				return nil, errors.New(label + " contains an unsupported path component")
 			}
 		}
 		paths = append(paths, name)

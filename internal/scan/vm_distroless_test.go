@@ -72,9 +72,13 @@ func TestVMDistrolessInventory(t *testing.T) {
 	}
 	const cacheDir = "home/fixture/.nuget/packages/demo.cache/1.2.3"
 	const cacheManifest = cacheDir + "/demo.cache.nuspec"
+	const customCache = "opt/fixture/cache"
+	const customCacheManifest = customCache + "/demo.custom/4.5.6/demo.custom.nuspec"
 	for name, body := range map[string]string{
 		cacheManifest:                 `<package><metadata><id>Demo.Cache</id><version>1.2.3</version></metadata></package>`,
 		cacheDir + "/.nupkg.metadata": `{"version":2}`,
+		customCacheManifest:           `<package><metadata><id>Demo.Custom</id><version>4.5.6</version></metadata></package>`,
+		customCache + "/demo.custom/4.5.6/.nupkg.metadata": `{"version":2}`,
 	} {
 		filename := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
@@ -131,6 +135,12 @@ func TestVMDistrolessInventory(t *testing.T) {
 			if err != nil || len(result.Packages) != 6 || result.Packages[4].Source != memberSource || result.Packages[5].Source != customSource ||
 				result.Packages[5].Version != "7.8.9" {
 				t.Fatalf("unexpected custom pnpm store inventory: %+v, %v", result.Packages, err)
+			}
+			result, err = VMDiskWithCachePaths(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",
+				"/usr/bin/guestfish", VMCachePaths{NuGet: []string{"/" + customCache, customCache}})
+			if err != nil || len(result.Packages) != 7 || result.Packages[1].Source != cacheManifest ||
+				result.Packages[2].Source != customCacheManifest || result.Packages[2].Version != "4.5.6" {
+				t.Fatalf("unexpected custom NuGet cache inventory: %+v, %v", result.Packages, err)
 			}
 		})
 	}

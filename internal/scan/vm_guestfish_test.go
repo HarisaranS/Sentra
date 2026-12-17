@@ -27,13 +27,13 @@ func TestGuestfishInventoryUsesBoundedDownloads(t *testing.T) {
 	}
 	response.WriteString(strings.Repeat("false\n", 5+2*len(vmNPMRoots)))
 	var commands bytes.Buffer
-	result, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response.String())), "xfs", directory)
+	result, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response.String())), "xfs", directory, VMCachePaths{})
 	if err != nil || len(result) != 1 || string(result[rpmLocations[0]+"/rpmdb.sqlite"]) != metadata ||
 		!strings.Contains(commands.String(), fmt.Sprintf("download-offset /%s/rpmdb.sqlite %s 0 %d", rpmLocations[0], filepath.Join(directory, "metadata"), len(metadata))) {
 		t.Fatalf("unexpected guestfish inventory: %v, %v", result, err)
 	}
 	commands.Reset()
-	_, err = guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(fmt.Sprintf("true\n%d\n", maxSourceBytes+1))), "xfs", directory)
+	_, err = guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(fmt.Sprintf("true\n%d\n", maxSourceBytes+1))), "xfs", directory, VMCachePaths{})
 	if err == nil || strings.Contains(commands.String(), "download-offset") {
 		t.Fatalf("requested an oversized file: %q, %v", commands.String(), err)
 	}
@@ -60,7 +60,7 @@ func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
 			}
 			response += fmt.Sprintf("true\nsentra-inventory-list-complete\ntrue\n%d\nsentra-download-complete\n", len(control)) + strings.Repeat("false\n", 4+2*len(vmNPMRoots))
 			var commands bytes.Buffer
-			data, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response)), fixture.kind, dir)
+			data, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response)), fixture.kind, dir, VMCachePaths{})
 			if err != nil || len(data) != 1 || string(data[name]) != control {
 				t.Fatalf("unexpected status fragments: %+v, %v", data, err)
 			}

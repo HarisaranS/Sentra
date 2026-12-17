@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *os.File, pnpmStores ...string) (map[string][]byte, error) {
+func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *os.File, paths VMCachePaths) (map[string][]byte, error) {
 	if info, err := os.Stat(executable); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return nil, fmt.Errorf("a trusted executable guestfish is required at %s", executable)
 	}
@@ -74,7 +74,7 @@ func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *
 	}
 	lines := bufio.NewScanner(stdout)
 	lines.Buffer(make([]byte, 1024), 8192)
-	data, readErr := guestfishInventory(ctx, input, lines, kind, directory, pnpmStores...)
+	data, readErr := guestfishInventory(ctx, input, lines, kind, directory, paths)
 	input.Close()
 	if readErr != nil {
 		cancel()
@@ -89,7 +89,7 @@ func readVMGuestFilesystem(ctx context.Context, executable, kind string, image *
 	return data, nil
 }
 
-func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scanner, kind, directory string, pnpmStores ...string) (map[string][]byte, error) {
+func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scanner, kind, directory string, paths VMCachePaths) (map[string][]byte, error) {
 	query := func(request string) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -259,11 +259,11 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 			}
 			return read(root, name, " followsymlinks:false")
 		}
-		if err := readVMNPMInventory(ctx, result, listNPM, readNPM, pnpmStores...); err != nil {
+		if err := readVMNPMInventory(ctx, result, listNPM, readNPM, paths.PNPM...); err != nil {
 			return nil, err
 		}
 		listCache := func(name string) ([]string, error) { return list(root + "/" + name) }
-		if err := readVMNuGetCache(ctx, result, listCache, readNPM); err != nil {
+		if err := readVMNuGetCache(ctx, result, listCache, readNPM, paths.NuGet...); err != nil {
 			return nil, err
 		}
 		for name := range result {

@@ -110,7 +110,7 @@ func deduplicateNuGetCachePackages(packages []Package, installed map[string]Pack
 // readVMNuGetCache discovers extracted packages without opening cached archives
 // or mounting the disk on the host.
 func readVMNuGetCache(ctx context.Context, files map[string][]byte,
-	list func(string) ([]string, error), read func(string) ([]byte, error)) error {
+	list func(string) ([]string, error), read func(string) ([]byte, error), customRoots ...string) error {
 	homes, err := list("home")
 	if err != nil {
 		return err
@@ -125,9 +125,15 @@ func readVMNuGetCache(ctx context.Context, files map[string][]byte,
 			}
 		}
 	}
+	roots = append(roots, customRoots...)
 	const maxDirectories = 2048
 	var directories, metadataBytes int
+	seen := make(map[string]bool)
 	for _, root := range roots {
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
 		ids, err := list(root)
 		if err != nil {
 			return err
