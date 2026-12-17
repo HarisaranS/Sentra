@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -126,8 +127,8 @@ func validateNuGetGuestEnv(values map[string]string) error {
 	return nil
 }
 
-// NuGet expands percent-delimited names on Linux. Values come only from the
-// caller's explicit guest environment, and substitutions are never recursive.
+// NuGet expands percent-delimited names on Linux. Discovery uses only literal
+// guest assignments and explicit overrides, without recursive substitution.
 func expandNuGetGuestPath(configured string, environment map[string]string) string {
 	var output strings.Builder
 	for {
@@ -150,6 +151,10 @@ func expandNuGetGuestPath(configured string, environment map[string]string) stri
 }
 
 func nugetConfigCacheRoot(name string, raw []byte, environment map[string]string) string {
+	return resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(nugetConfigCacheSetting(raw), environment))
+}
+
+func nugetConfigCacheSetting(raw []byte) string {
 	var config struct {
 		XMLName  xml.Name `xml:"configuration"`
 		Settings struct {
@@ -178,7 +183,42 @@ func nugetConfigCacheRoot(name string, raw []byte, environment map[string]string
 			cache = ""
 		}
 	}
-	return resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(cache, environment))
+	return cache
+}
+
+var nugetGuestPathLiteral = regexp.MustCompile(`^[A-Za-z0-9./_@+-]+$`)
+
+// /etc/environment is assignment data. Read only literal, path-safe values;
+// quoted assignments and comments are allowed, shell expansion is not.
+func parseNuGetGuestEnvironment(raw []byte) map[string]string {
+	values := make(map[string]string)
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		key, rawValue, ok := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if !ok || !nugetGuestEnvName.MatchString(key) {
+			continue
+		}
+		delete(values, key)
+		value := strings.TrimSpace(rawValue)
+		if len(value) > 0 && (value[0] == '"' || value[0] == '\'') {
+			literal, tail, closed := strings.Cut(value[1:], value[:1])
+			tail = strings.TrimSpace(tail)
+			if !closed || (tail != "" && !strings.HasPrefix(tail, "#")) {
+				continue
+			}
+			value = literal
+		} else if index := strings.IndexAny(value, " \t"); index >= 0 {
+			tail := strings.TrimSpace(value[index:])
+			if tail != "" && !strings.HasPrefix(tail, "#") {
+				continue
+			}
+			value = value[:index]
+		}
+		if len(value) <= 4096 && nugetGuestPathLiteral.MatchString(value) {
+			values[key] = value
+		}
+	}
+	return values
 }
 
 // readVMNuGetCache discovers extracted packages without opening cached archives
@@ -217,12 +257,26 @@ func readVMNuGetCache(ctx context.Context, files map[string][]byte,
 	if len(configs) > 256 {
 		return errors.New("VM NuGet cache discovery exceeds the config file limit")
 	}
+	var guestValues map[string]string
 	for _, name := range configs {
 		raw, err := read(name)
 		if err != nil {
 			return err
 		}
-		if root := nugetConfigCacheRoot(name, raw, environment); root != "" {
+		setting := nugetConfigCacheSetting(raw)
+		values := environment
+		if strings.Contains(setting, "%") {
+			if guestValues == nil {
+				raw, err := read("etc/environment")
+				if err != nil {
+					return err
+				}
+				guestValues = parseNuGetGuestEnvironment(raw)
+				maps.Copy(guestValues, environment)
+			}
+			values = guestValues
+		}
+		if root := resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(setting, values)); root != "" {
 			roots = append(roots, root)
 		}
 	}

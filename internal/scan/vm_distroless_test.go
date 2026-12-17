@@ -75,10 +75,11 @@ func TestVMDistrolessInventory(t *testing.T) {
 	const customCache = "opt/fixture/cache"
 	const customCacheManifest = customCache + "/demo.custom/4.5.6/demo.custom.nuspec"
 	for name, body := range map[string]string{
-		cacheManifest:                                      `<package><metadata><id>Demo.Cache</id><version>1.2.3</version></metadata></package>`,
-		cacheDir + "/.nupkg.metadata":                      `{"version":2}`,
-		"opt/fixture/NuGet.Config":                         `<configuration><config><add key="globalPackagesFolder" value="cache"/></config></configuration>`,
-		customCacheManifest:                                `<package><metadata><id>Demo.Custom</id><version>4.5.6</version></metadata></package>`,
+		"etc/environment":             "SENTRA_CACHE=\"cache\" # fixture guest setting\n",
+		cacheManifest:                 `<package><metadata><id>Demo.Cache</id><version>1.2.3</version></metadata></package>`,
+		cacheDir + "/.nupkg.metadata": `{"version":2}`,
+		"opt/fixture/NuGet.Config":    `<configuration><config><add key="globalPackagesFolder" value="%SENTRA_CACHE%"/></config></configuration>`,
+		customCacheManifest:           `<package><metadata><id>Demo.Custom</id><version>4.5.6</version></metadata></package>`,
 		customCache + "/demo.custom/4.5.6/.nupkg.metadata": `{"version":2}`,
 	} {
 		filename := filepath.Join(root, name)
@@ -141,7 +142,7 @@ func TestVMDistrolessInventory(t *testing.T) {
 				t.Fatalf("unexpected custom pnpm store inventory: %+v, %v", result.Packages, err)
 			}
 			result, err = VMDiskWithCachePaths(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",
-				"/usr/bin/guestfish", VMCachePaths{NuGet: []string{"/" + customCache, customCache}})
+				"/usr/bin/guestfish", VMCachePaths{NuGet: []string{"/" + customCache, customCache}, NuGetEnv: map[string]string{"SENTRA_CACHE": "/opt/fixture/cache"}})
 			if err != nil || len(result.Packages) != 7 || result.Packages[1].Source != cacheManifest ||
 				result.Packages[2].Source != customCacheManifest || result.Packages[2].Version != "4.5.6" {
 				t.Fatalf("unexpected custom NuGet cache inventory: %+v, %v", result.Packages, err)

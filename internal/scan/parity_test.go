@@ -393,3 +393,23 @@ func TestVMNuGetGuestEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestParseVMNuGetGuestEnvironment(t *testing.T) {
+	raw := []byte(`
+# Guest settings
+A=/opt/cache
+B="/var/cache" # comment
+C='relative/cache'
+D=$HOME/packages
+E=/valid
+E="$(ignored)"
+F=/safe/path ; invalid
+G=/one
+G=/two
+`)
+	values := parseNuGetGuestEnvironment(raw)
+	if len(values) != 4 || values["A"] != "/opt/cache" || values["B"] != "/var/cache" ||
+		values["C"] != "relative/cache" || values["G"] != "/two" {
+		t.Fatalf("unexpected literal guest assignments: %+v", values)
+	}
+}
