@@ -27,15 +27,18 @@ type webhookSubscription struct {
 	Events []string `json:"events"`
 }
 
+type webhookFeedConfig struct {
+	URL         string `json:"url"`
+	Token       string `json:"token_file"`
+	Certificate string `json:"client_certificate"`
+	Key         string `json:"client_key"`
+	CA          string `json:"ca_file"`
+}
+
 type webhookDispatchConfig struct {
 	Subscriptions []webhookSubscription `json:"subscriptions"`
-	WaiverFeed    *struct {
-		URL         string `json:"url"`
-		Token       string `json:"token_file"`
-		Certificate string `json:"client_certificate"`
-		Key         string `json:"client_key"`
-		CA          string `json:"ca_file"`
-	} `json:"waiver_feed"`
+	WaiverFeed    *webhookFeedConfig    `json:"waiver_feed"`
+	AuditFeed     *webhookFeedConfig    `json:"audit_feed"`
 }
 
 var webhookEventType = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}(\.[a-z][a-z0-9-]{0,31}){1,3}$`)
@@ -43,6 +46,7 @@ var webhookEventType = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}(\.[a-z][a-z0-9-
 func runWebhookDispatch(ctx context.Context, args []string, stderr io.Writer) int {
 	flags := flag.NewFlagSet("sentra webhook-dispatch", flag.ContinueOnError)
 	flags.SetOutput(stderr)
+	audit := flags.Bool("audit", false, "deliver recent durable server audit events")
 	config := flags.String("config", "", "trusted operator subscription file")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -50,13 +54,19 @@ func runWebhookDispatch(ctx context.Context, args []string, stderr io.Writer) in
 		}
 		return 2
 	}
-	if *config == "" || flags.NArg() > 1 {
+	if *config == "" || flags.NArg() > 1 || *audit && flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "expected --config and optionally one local JSON event")
 		return 2
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if err := dispatchWebhook(ctx, webhookHTTPClient(nil), *config, flags.Arg(0)); err != nil {
+	var err error
+	if *audit {
+		err = dispatchAuditWebhooks(ctx, webhookHTTPClient(nil), *config, time.Now())
+	} else {
+		err = dispatchWebhook(ctx, webhookHTTPClient(nil), *config, flags.Arg(0))
+	}
+	if err != nil {
 		fmt.Fprintln(stderr, "sentra:", err)
 		return 2
 	}
@@ -171,10 +181,15 @@ func (config webhookDispatchConfig) fetchWaiverFeed(ctx context.Context) ([]byte
 	if feed == nil {
 		return nil, errors.New("scheduled delivery requires waiver_feed configuration")
 	}
+	return feed.fetch(ctx, "/v1/waivers/reminders", nil)
+}
+
+func (feed webhookFeedConfig) fetch(ctx context.Context, endpoint string, query url.Values) ([]byte, error) {
 	target, err := httpsWebhookURL(feed.URL)
-	if err != nil || target.Path != "/v1/waivers/reminders" || target.RawQuery != "" {
-		return nil, errors.New("waiver feed must address /v1/waivers/reminders")
+	if err != nil || target.Path != endpoint || target.RawQuery != "" {
+		return nil, fmt.Errorf("feed URL must address %s without a query", endpoint)
 	}
+	target.RawQuery = query.Encode()
 	token, err := readPublisherFile(feed.Token, 4096, true)
 	if err != nil {
 		return nil, err

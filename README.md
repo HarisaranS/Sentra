@@ -268,6 +268,11 @@ Run `sentra webhook-dispatch --config /etc/sentra/webhooks.json event.json` to p
 For daily reminders, create the dedicated `sentra-reminders` service account, grant it read access to the configuration and credentials, and install the `sentra-waiver-reminders.service` and `sentra-waiver-reminders.timer` units from `deploy/systemd`. Enable and start the timer with systemd. Receivers should deduplicate retries using the idempotency key.
 
 
+
+For automatic server events, add an `audit_feed` object with the same credential fields as `waiver_feed`, use the `/v1/audit` URL, and provide a tenant credential with audit-read permission. Subscribe to exact event types such as `audit.report-uploaded`, `audit.waiver-approved`, or `audit.runtime-uploaded`. Install and enable the `sentra-audit-webhooks` systemd timer, or invoke `webhook-dispatch --audit --config /etc/sentra/webhooks.json` from an external scheduler.
+
+The audit dispatcher polls every ten minutes with a one-hour lookback. It sends only the event type, audit ID, and storage timestamp. Receivers should deduplicate by the idempotency key. The dispatcher caps each lookback at 1,000 events and returns an error if the window exceeds that cap. Events outside the lookback require recovery from the audit log.
+
 ## Apply local finding waivers
 
 Set `--waivers policy.json` to apply exact, time-limited waivers to vulnerability and misconfiguration CI gates. JSON and SARIF retain the finding and mark an active waiver. Expired waivers leave the finding eligible to fail the gate. Use a reviewed policy file and keep approvals in version control.
