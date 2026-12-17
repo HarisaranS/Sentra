@@ -878,3 +878,45 @@ func TestOpenVEXImageWorkspaceRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestSPDXMixedGraphRetainsRPMModule(t *testing.T) {
+	root := t.TempDir()
+	const purl = "pkg:rpm/rhel/nodejs@18.1.0-1?arch=x86_64&distro=rhel-9.7"
+	const module = "nodejs:18:42:abc"
+	source := testFile(t, root, "source.json", []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6",
+		"metadata":{"component":{"bom-ref":"app","purl":"pkg:npm/app@2.0.0"}},
+		"components":[{"bom-ref":"dep","purl":"pkg:npm/dep@1.0.0"},{"bom-ref":"rpm","purl":"`+purl+`","properties":[{"name":"sentra:package:rpm_module","value":"`+module+`"}]}],
+		"dependencies":[{"ref":"app","dependsOn":["dep"]}]}`))
+	var stdout, stderr bytes.Buffer
+	if code := run(context.Background(), []string{"sbom", "--format", "spdx", source}, &stdout, &stderr); code != 0 {
+		t.Fatalf("SPDX export failed with exit %d: %s", code, &stderr)
+	}
+	for _, test := range []struct {
+		name, body string
+		wantModule bool
+	}{
+		{"json", stdout.String(), true},
+		{"tag-value", "SPDXVersion: SPDX-2.3\nSPDXID: SPDXRef-DOCUMENT\nPackageName: nodejs\nSPDXID: SPDXRef-Package\nExternalRef: PACKAGE-MANAGER purl " + purl + "\nExternalRef: OTHER " + scan.RPMModuleSPDXReference + " " + module + "\n", true},
+		{"invalid module", strings.Replace(stdout.String(), module, "invalid", 1), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			filename := testFile(t, root, test.name+".sbom", []byte(test.body))
+			result, err := scan.SBOM(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rpms int
+			for _, pkg := range result.Packages {
+				if pkg.Ecosystem == "rpm:rhel:9.7" {
+					rpms++
+					if pkg.RPMModule != module || pkg.Architecture != "x86_64" {
+						t.Fatalf("RPM identity changed: %+v", pkg)
+					}
+				}
+			}
+			if (rpms == 1) != test.wantModule {
+				t.Fatalf("unexpected modular RPM inventory: %+v", result.Packages)
+			}
+		})
+	}
+}

@@ -15,6 +15,11 @@ import (
 
 const maxSBOMBytes = 32 << 20
 
+// RPMModuleSPDXReference carries the RPM modularity label in SPDX external references.
+const RPMModuleSPDXReference = "LocationRef-sentra-rpm-module"
+
+const rpmModuleProperty = "sentra:package:rpm_module"
+
 // SBOM inventories versioned CycloneDX components or SPDX packages for advisory re-matching.
 func SBOM(filename string) (Result, error) {
 	raw, err := readLocal(filename, maxSBOMBytes)
@@ -129,9 +134,7 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 		for _, pkg := range document.Packages {
 			identity := spdxPackageIdentity{license: pkg.LicenseDeclared}
 			for _, ref := range pkg.Refs {
-				if ref.Category == "PACKAGE-MANAGER" && ref.Type == "purl" {
-					identity.add(ref.Locator)
-				}
+				identity.addRef(ref.Category, ref.Type, ref.Locator)
 			}
 			component := identity.component()
 			component.Ref = pkg.ID
@@ -151,12 +154,24 @@ type spdxPackageIdentity struct {
 	ref        string
 	purl       string
 	license    string
+	module     string
 	pkg        Package
 	conflicted bool
 }
 
-func (identity *spdxPackageIdentity) add(locator string) {
+func (identity *spdxPackageIdentity) addRef(category, kind, locator string) {
 	if identity.conflicted {
+		return
+	}
+	if category == "OTHER" && kind == RPMModuleSPDXReference {
+		if _, ok := rpmModuleStream(locator); !ok || (identity.module != "" && identity.module != locator) {
+			identity.conflicted = true
+			return
+		}
+		identity.module = locator
+		return
+	}
+	if category != "PACKAGE-MANAGER" || kind != "purl" {
 		return
 	}
 	candidate, ok := packageURLIdentity(locator)
@@ -174,7 +189,11 @@ func (identity spdxPackageIdentity) component() bomComponent {
 	if identity.conflicted {
 		return bomComponent{Ref: identity.ref}
 	}
-	return bomComponent{Ref: identity.ref, PURL: identity.purl, declaredLicense: identity.license}
+	component := bomComponent{Ref: identity.ref, PURL: identity.purl, declaredLicense: identity.license}
+	if identity.module != "" && isRPMEcosystem(identity.pkg.Ecosystem) {
+		component.Properties = []bomProperty{{Name: rpmModuleProperty, Value: identity.module}}
+	}
+	return component
 }
 
 func spdxTagComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
@@ -248,8 +267,8 @@ func spdxTagComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 		case "ExternalRef":
 			if inPackage {
 				fields := bytes.Fields(value)
-				if len(fields) == 3 && string(fields[0]) == "PACKAGE-MANAGER" && string(fields[1]) == "purl" {
-					identity.add(string(fields[2]))
+				if len(fields) == 3 {
+					identity.addRef(string(fields[0]), string(fields[1]), string(fields[2]))
 				}
 			}
 		}
@@ -330,7 +349,7 @@ func (component bomComponent) identity() (Package, bool) {
 		return pkg, ok
 	}
 	for _, property := range component.Properties {
-		if property.Name != "sentra:package:rpm_module" {
+		if property.Name != rpmModuleProperty {
 			continue
 		}
 		if _, valid := rpmModuleStream(property.Value); !valid || (pkg.RPMModule != "" && pkg.RPMModule != property.Value) {

@@ -39,10 +39,16 @@ func writeSPDX(encoder *json.Encoder, result scan.Result) error {
 		if pkg.License != "" {
 			entry["licenseComments"] = "Unvalidated declared license metadata: " + pkg.License
 		}
-		if purl := node.PURL; purl != "" && (result.SBOMGraph() == nil || pkg.RPMModule == "") {
-			entry["externalRefs"] = []map[string]string{{
-				"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": purl,
+		if node.PURL != "" {
+			refs := []map[string]string{{
+				"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": node.PURL,
 			}}
+			if pkg.RPMModule != "" {
+				refs = append(refs, map[string]string{
+					"referenceCategory": "OTHER", "referenceType": scan.RPMModuleSPDXReference, "referenceLocator": pkg.RPMModule,
+				})
+			}
+			entry["externalRefs"] = refs
 		}
 		packages = append(packages, entry)
 	}
