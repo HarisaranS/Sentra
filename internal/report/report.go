@@ -249,14 +249,12 @@ func Write(w io.Writer, format string, result scan.Result) error {
 
 func componentRef(pkg scan.Package) string {
 	identity := pkg.Ecosystem + "\x00" + pkg.Name + "\x00" + pkg.Version
-	if pkg.Ecosystem == "oci-tag" {
+	if pkg.Ecosystem == "oci-tag" || isRPM(pkg.Ecosystem) ||
+		strings.HasPrefix(pkg.Ecosystem, "deb:") || strings.HasPrefix(pkg.Ecosystem, "apk:") {
 		identity += "\x00" + pkg.Architecture
 	}
-	if isRPM(pkg.Ecosystem) {
-		identity += "\x00" + pkg.Architecture
-		if pkg.RPMModule != "" {
-			identity += "\x00" + pkg.RPMModule
-		}
+	if isRPM(pkg.Ecosystem) && pkg.RPMModule != "" {
+		identity += "\x00" + pkg.RPMModule
 	}
 	return fmt.Sprintf("sentra:%x", sha256.Sum256([]byte(identity)))
 }
