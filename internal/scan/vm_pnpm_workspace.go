@@ -14,10 +14,11 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var vmWorkspaceGlob = regexp.MustCompile(`^[A-Za-z0-9._@+*?^\[\]-]+$`)
+var vmWorkspaceGlob = regexp.MustCompile(`^[A-Za-z0-9._@+*?^!()|\[\]-]+$`)
 
 type vmWorkspacePattern struct {
 	parts   []string
+	extglob map[int][]pnpmGlobAtom
 	exclude bool
 }
 
@@ -34,7 +35,10 @@ func readVMWorkspacePatterns(raw []byte) ([]vmWorkspacePattern, error) {
 	const maxExpandedPatterns = 256
 	var patterns []vmWorkspacePattern
 	for _, glob := range workspace.Packages {
-		glob, exclude := strings.CutPrefix(glob, "!")
+		exclude := strings.HasPrefix(glob, "!") && !strings.HasPrefix(glob, "!(")
+		if exclude {
+			glob = strings.TrimPrefix(glob, "!")
+		}
 		if len(glob) > 1024 {
 			continue
 		}
@@ -49,20 +53,28 @@ func readVMWorkspacePatterns(raw []byte) ([]vmWorkspacePattern, error) {
 				continue
 			}
 			valid := true
+			extglob := make(map[int][]pnpmGlobAtom)
 			for index, part := range parts {
 				part = strings.ReplaceAll(part, "[!", "[^")
 				if !vmWorkspaceGlob.MatchString(part) || part == ".." || part == "node_modules" {
 					valid = false
 					break
 				}
-				if _, err := path.Match(part, ""); err != nil {
+				if strings.ContainsAny(part, "()|") {
+					compiled, err := parsePNPMExtglob(part)
+					if err != nil {
+						valid = false
+						break
+					}
+					extglob[index] = compiled
+				} else if _, err := path.Match(part, ""); err != nil {
 					valid = false
 					break
 				}
 				parts[index] = part
 			}
 			if valid {
-				patterns = append(patterns, vmWorkspacePattern{parts, exclude})
+				patterns = append(patterns, vmWorkspacePattern{parts: parts, extglob: extglob, exclude: exclude})
 			}
 		}
 	}
@@ -194,7 +206,8 @@ func expandWorkspaceBraceRange(spec string, limit int) ([]string, error) {
 
 // vmWorkspaceMatches applies component globbing with recursive ** and reports
 // whether a prefix can still lead to a matching member.
-func vmWorkspaceMatches(pattern, names []string, prefix bool) bool {
+func vmWorkspaceMatches(compiled vmWorkspacePattern, names []string, prefix bool) bool {
+	pattern := compiled.parts
 	var states [13]bool
 	states[0] = true
 	for _, name := range names {
@@ -210,8 +223,14 @@ func vmWorkspaceMatches(pattern, names []string, prefix bool) bool {
 				}
 				continue
 			}
+			if strings.HasPrefix(name, ".") && !strings.HasPrefix(component, ".") {
+				continue
+			}
 			matched, _ := path.Match(component, name)
-			if matched && (!strings.HasPrefix(name, ".") || strings.HasPrefix(component, ".")) {
+			if atoms, ok := compiled.extglob[index]; ok {
+				matched = matchPNPMExtglob(atoms, name)
+			}
+			if matched {
 				next[index+1] = true
 			}
 		}
@@ -244,7 +263,7 @@ func vmWorkspaceMembers(ctx context.Context, root string, patterns []vmWorkspace
 			parts := strings.Split(rel, "/")
 			included, excluded := false, false
 			for _, pattern := range patterns {
-				if vmWorkspaceMatches(pattern.parts, parts, false) {
+				if vmWorkspaceMatches(pattern, parts, false) {
 					included = included || !pattern.exclude
 					excluded = excluded || pattern.exclude
 				}
@@ -280,7 +299,7 @@ func vmWorkspaceMembers(ctx context.Context, root string, patterns []vmWorkspace
 			next := path.Join(rel, name)
 			parts := strings.Split(next, "/")
 			if slices.ContainsFunc(patterns, func(p vmWorkspacePattern) bool {
-				return !p.exclude && vmWorkspaceMatches(p.parts, parts, true)
+				return !p.exclude && vmWorkspaceMatches(p, parts, true)
 			}) {
 				if len(queue)-index > *remaining {
 					return nil, errors.New("pnpm workspace members exceed the VM discovery directory limit")

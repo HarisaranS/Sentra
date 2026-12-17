@@ -29,7 +29,7 @@ packages:
 	} {
 		included, excluded := false, false
 		for _, pattern := range patterns {
-			if vmWorkspaceMatches(pattern.parts, strings.Split(fixture.name, "/"), false) {
+			if vmWorkspaceMatches(pattern, strings.Split(fixture.name, "/"), false) {
 				included = included || !pattern.exclude
 				excluded = excluded || pattern.exclude
 			}
@@ -56,5 +56,30 @@ func TestPNPMWorkspaceBraceRanges(t *testing.T) {
 	want := []string{"packages/01/a", "packages/01/b", "packages/03/a", "packages/03/b"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("expanded range: got %v, want %v", got, want)
+	}
+}
+
+func TestPNPMWorkspaceExtglobOperators(t *testing.T) {
+	for _, fixture := range []struct {
+		pattern string
+		yes, no string
+	}{
+		{"packages/@(web|api)", "packages/web", "packages/worker"},
+		{"packages/web?(-legacy)", "packages/web-legacy", "packages/web-next"},
+		{"packages/+(ab|cd)", "packages/abcdab", "packages/abx"},
+		{"packages/web*(-v1|-v2)", "packages/web-v1-v2", "packages/web-v3"},
+		{"packages/!(legacy|test)", "packages/web", "packages/legacy"},
+		{"packages/@(web|+(ab|cd))", "packages/cdab", "packages/worker"},
+		{"!(legacy|test)", "web", "legacy"},
+		{"packages/!(*-test).js", "packages/web.js", "packages/web-test.js"},
+	} {
+		patterns, err := readVMWorkspacePatterns([]byte("packages: ['" + fixture.pattern + "']"))
+		if err != nil || len(patterns) != 1 || patterns[0].exclude {
+			t.Fatalf("%q: unexpected compiled patterns: %+v, %v", fixture.pattern, patterns, err)
+		}
+		if !vmWorkspaceMatches(patterns[0], strings.Split(fixture.yes, "/"), false) ||
+			vmWorkspaceMatches(patterns[0], strings.Split(fixture.no, "/"), false) {
+			t.Errorf("%q: unexpected match for %q or %q", fixture.pattern, fixture.yes, fixture.no)
+		}
 	}
 }

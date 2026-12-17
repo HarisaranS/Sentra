@@ -167,7 +167,7 @@ func TestGitPNPMWorkspaceSnapshots(t *testing.T) {
 	const manifest = "app/packages/core/store/dep@1.2.3/node_modules/dep/package.json"
 	const memberConfig = "app/packages/core/.npmrc"
 	git("init", "-q")
-	write("app/pnpm-workspace.yaml", "packages: ['{packages,services}/*', '!packages/{skip,legacy}']\n")
+	write("app/pnpm-workspace.yaml", "packages: ['@(packages|services)/*', '!packages/@(skip|legacy)']\n")
 	write("app/packages/core/package.json", `{"name":"core"}`)
 	write(memberConfig, "virtual-store-dir=unselected\n")
 	write(manifest, `{"name":"dep","version":"1.2.3"}`)
