@@ -43,6 +43,7 @@ type Finding struct {
 }
 
 type Result struct {
+	NuGetCacheRoots           []string                  `json:"nuget_cache_roots,omitempty"`
 	OCIRepositoryNotices      []OCIRepositoryNotice     `json:"oci_repository_notices,omitempty"`
 	Mobile                    []MobileArtifact          `json:"mobile,omitempty"`
 	SchemaVersion             int                       `json:"schema_version"`
@@ -138,14 +139,14 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		if configurationOnly {
 			limit = maxSourceBytes
 		}
-		if inventoryOS && osInventoryPath(relative) {
+		if inventoryOS && artifactInventoryPath(relative) {
 			limit = osInventoryLimit(relative)
 		}
 		data, oversized, err := readFile(filename, entry, limit)
 		if err != nil {
 			return fmt.Errorf("%q: %w", relative, err)
 		}
-		if !configurationOnly {
+		if !configurationOnly && !inventoryOS {
 			id, version, installed, err := nugetCacheLocation(filename)
 			if err != nil {
 				return fmt.Errorf("inspect NuGet cache entry %q: %w", relative, err)
@@ -174,7 +175,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			}
 			return nil
 		}
-		if inventoryOS && osInventoryPath(relative) {
+		if inventoryOS && artifactInventoryPath(relative) {
 			if oversized {
 				return fmt.Errorf("OS inventory metadata %q exceeds the size limit", relative)
 			}

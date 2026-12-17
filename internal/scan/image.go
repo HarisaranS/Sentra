@@ -398,7 +398,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 					return errors.New("image layer Debian status fragments exceed the size limit")
 				}
 			}
-			if npmMetadata || isNuGetCacheMetadata(name) {
+			if npmMetadata || isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name) {
 				packageMetadataBytes += header.Size
 				packageMetadataEntries++
 				if packageMetadataBytes > maxZIPExpandedBytes || packageMetadataEntries > maxZIPScanEntries {
@@ -455,7 +455,7 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		if isDebStatusFragment(name) {
 			debFragmentBytes += int64(len(item.data))
 		}
-		if item.data != nil && (isNPMTreeMetadata(name) || isNuGetCacheMetadata(name)) {
+		if item.data != nil && (isNPMTreeMetadata(name) || isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name)) {
 			packageMetadataBytes += int64(len(item.data))
 			packageMetadataEntries++
 		}

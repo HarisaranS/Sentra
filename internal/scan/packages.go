@@ -29,7 +29,7 @@ func osInventoryPath(name string) bool {
 }
 
 func artifactInventoryPath(name string) bool {
-	return osInventoryPath(name) || isNuGetCacheMetadata(name)
+	return osInventoryPath(name) || isNuGetCacheMetadata(name) || isNuGetCacheDiscoveryMetadata(name)
 }
 
 func osInventoryLimit(name string) int64 {
@@ -54,9 +54,10 @@ func inventoryPaths() []string {
 }
 
 type osInventoryMetadata struct {
-	files            map[string][]byte
-	debFragmentBytes int
-	npm              npmTreeMetadata
+	files               map[string][]byte
+	debFragmentBytes    int
+	nugetDiscoveryBytes int
+	npm                 npmTreeMetadata
 }
 
 func (m *osInventoryMetadata) store(name string, data []byte) error {
@@ -64,6 +65,12 @@ func (m *osInventoryMetadata) store(name string, data []byte) error {
 		m.debFragmentBytes += len(data)
 		if m.debFragmentBytes > maxLockBytes {
 			return errors.New("Debian status fragments exceed the OS inventory size limit")
+		}
+	}
+	if isNuGetCacheDiscoveryMetadata(name) || isNuGetCacheMetadata(name) {
+		m.nugetDiscoveryBytes += len(data)
+		if m.nugetDiscoveryBytes > maxZIPExpandedBytes {
+			return errors.New("NuGet cache metadata exceeds the size limit")
 		}
 	}
 	if m.files == nil {

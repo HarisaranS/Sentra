@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -263,12 +264,21 @@ func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
 	if err := applyLayer(ctx, layer(map[string][]byte{
 		cached:                             []byte(`<package><metadata><id>Demo</id><version>1.2.3</version></metadata></package>`),
 		"cache/demo/1.2.3/.nupkg.metadata": []byte(`{"version":2}`),
+		"etc/environment":                  []byte("CACHE_ROOT=/cache\n"),
+		"opt/app/NuGet.Config":             []byte(`<configuration><config><add key="globalPackagesFolder" value="%CACHE_ROOT%"/></config></configuration>`),
 	}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err = imageResult(ctx, files)
-	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != cached {
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != cached || !slices.Equal(result.NuGetCacheRoots, []string{"cache"}) {
 		t.Fatalf("unexpected NuGet cache inventory: %+v, %v", result.Packages, err)
+	}
+	if err := applyLayer(ctx, layer(map[string][]byte{"etc/.wh.environment": nil}), files, &budget); err != nil {
+		t.Fatal(err)
+	}
+	result, err = imageResult(ctx, files)
+	if err != nil || len(result.Packages) != 1 || len(result.NuGetCacheRoots) != 0 {
+		t.Fatalf("environment whiteout did not clear cache discovery: %+v, %v", result, err)
 	}
 	if err := applyLayer(ctx, layer(map[string][]byte{"cache/demo/1.2.3/.wh..nupkg.metadata": nil}), files, &budget); err != nil {
 		t.Fatal(err)

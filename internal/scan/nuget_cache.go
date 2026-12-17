@@ -34,6 +34,12 @@ func isNuGetCacheMetadata(filename string) bool {
 	return valid
 }
 
+const nugetGuestEnvironmentPath = "etc/environment"
+
+func isNuGetCacheDiscoveryMetadata(name string) bool {
+	return name == nugetGuestEnvironmentPath || strings.EqualFold(path.Base(name), nugetConfigName)
+}
+
 func nugetCacheLocation(filename string) (id, version string, installed bool, err error) {
 	if path.Base(filepath.ToSlash(filename)) == nugetCacheMarker {
 		return "", "", false, nil
@@ -58,6 +64,24 @@ func nugetCacheArchiveName(filename, id string) string {
 }
 
 func addNuGetCacheInventory(ctx context.Context, result *Result, metadata func(string) []byte, names []string) error {
+	var environment map[string]string
+	configured := make(map[string]bool)
+	for _, name := range names {
+		if !strings.EqualFold(path.Base(name), nugetConfigName) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		setting := nugetConfigCacheSetting(metadata(name))
+		if strings.Contains(setting, "%") && environment == nil {
+			environment = parseNuGetGuestEnvironment(metadata(nugetGuestEnvironmentPath))
+		}
+		if root := resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(setting, environment)); root != "" {
+			configured[root] = true
+		}
+	}
+	discovered := make(map[string]bool)
 	installed := make(map[string]Package)
 	for _, name := range names {
 		if path.Base(name) == nugetCacheMarker {
@@ -79,10 +103,15 @@ func addNuGetCacheInventory(ctx context.Context, result *Result, metadata func(s
 		}
 		result.Packages = append(result.Packages, pkg)
 		installed[nugetCacheArchiveName(name, id)] = pkg
+		root := path.Dir(path.Dir(path.Dir(name)))
+		if configured[root] {
+			discovered[root] = true
+		}
 	}
 	if len(installed) != 0 {
 		result.Packages = deduplicateNuGetCachePackages(result.Packages, installed)
 	}
+	result.NuGetCacheRoots = slices.Sorted(maps.Keys(discovered))
 	return nil
 }
 
@@ -267,7 +296,7 @@ func readVMNuGetCache(ctx context.Context, files map[string][]byte,
 		values := environment
 		if strings.Contains(setting, "%") {
 			if guestValues == nil {
-				raw, err := read("etc/environment")
+				raw, err := read(nugetGuestEnvironmentPath)
 				if err != nil {
 					return err
 				}

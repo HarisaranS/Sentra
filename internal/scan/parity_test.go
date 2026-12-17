@@ -306,7 +306,7 @@ func TestNuGetLegacyUTF16(t *testing.T) {
 func TestNuGetExtractedCacheInventory(t *testing.T) {
 	root := t.TempDir()
 	const id = "fixture.cache"
-	const relative = id + "/1.2.3/" + id + ".nuspec"
+	const relative = "cache/" + id + "/1.2.3/" + id + ".nuspec"
 	const manifest = `<package><metadata><id>Fixture.Cache</id><version>1.2.3</version><license type="expression">MIT</license></metadata></package>`
 	filename := filepath.Join(root, relative)
 	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
@@ -347,8 +347,17 @@ func TestNuGetExtractedCacheInventory(t *testing.T) {
 	if err := os.Remove(bundle); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(root, "etc"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc/environment"), []byte("CACHE_ROOT=/cache\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "NuGet.Config"), []byte(`<configuration><config><add key="globalPackagesFolder" value="%CACHE_ROOT%"/></config></configuration>`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	result, err = RootFS(ctx, root)
-	if err != nil || len(result.Packages) != 1 || result.Packages[0] != expected {
+	if err != nil || len(result.Packages) != 1 || result.Packages[0] != expected || !slices.Equal(result.NuGetCacheRoots, []string{"cache"}) {
 		t.Fatalf("unexpected extracted inventory: %+v, %v", result.Packages, err)
 	}
 	if err := os.WriteFile(filename, []byte(strings.Replace(manifest, "1.2.3", "1.2.4", 1)), 0600); err != nil {
