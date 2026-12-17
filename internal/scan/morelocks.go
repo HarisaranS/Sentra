@@ -76,9 +76,9 @@ func nugetPackages(filename string, data []byte) ([]Package, error) {
 
 var nugetXMLEncoding = regexp.MustCompile(`(?:^|[[:space:]])encoding[[:space:]]*=[[:space:]]*['"]([A-Za-z0-9._-]+)['"]`)
 
-// NuGet's legacy XML can be UTF-8 or UTF-16. Decode UTF-16 before the
+// NuGet XML can be UTF-8 or UTF-16. Decode UTF-16 before the
 // standard XML parser reads its declaration, and reject invalid code units.
-func nugetConfigXML(data []byte) ([]byte, string, error) {
+func decodeNuGetXMLBytes(data []byte) ([]byte, string, error) {
 	var order binary.ByteOrder
 	var encoding string
 	if len(data) >= 2 {
@@ -97,18 +97,18 @@ func nugetConfigXML(data []byte) ([]byte, string, error) {
 		return data, "utf-8", nil
 	}
 	if len(data)%2 != 0 {
-		return nil, "", errors.New("truncated UTF-16 NuGet packages.config")
+		return nil, "", errors.New("truncated UTF-16")
 	}
 	decoded := make([]byte, 0, len(data)/2)
 	for offset := 0; offset < len(data); offset += 2 {
 		value := rune(order.Uint16(data[offset:]))
 		if utf16.IsSurrogate(value) {
 			if offset+4 > len(data) {
-				return nil, "", errors.New("invalid UTF-16 NuGet packages.config")
+				return nil, "", errors.New("invalid UTF-16")
 			}
 			value = utf16.DecodeRune(value, rune(order.Uint16(data[offset+2:])))
 			if value == utf8.RuneError {
-				return nil, "", errors.New("invalid UTF-16 NuGet packages.config")
+				return nil, "", errors.New("invalid UTF-16")
 			}
 			offset += 2
 		}
@@ -117,33 +117,26 @@ func nugetConfigXML(data []byte) ([]byte, string, error) {
 	return decoded, encoding, nil
 }
 
-func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
-	var config struct {
-		XMLName xml.Name `xml:"packages"`
-		Items   []struct {
-			ID      string `xml:"id,attr"`
-			Version string `xml:"version,attr"`
-		} `xml:"package"`
-	}
-	raw, encoding, err := nugetConfigXML(data)
+func decodeNuGetXML(data []byte, target any) error {
+	raw, encoding, err := decodeNuGetXMLBytes(data)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(raw))
 	decoder.CharsetReader = func(declared string, input io.Reader) (io.Reader, error) {
 		if encoding != "utf-8" && (strings.EqualFold(declared, "utf-16") || strings.EqualFold(declared, encoding)) {
 			return input, nil
 		}
-		return nil, errors.New("unexpected NuGet packages.config encoding")
+		return nil, errors.New("unexpected NuGet XML encoding")
 	}
 	for {
 		token, err := decoder.Token()
 		if err != nil {
-			return nil, errors.New("invalid NuGet packages.config")
+			return errors.New("invalid NuGet XML")
 		}
 		if root, ok := token.(xml.StartElement); ok {
-			if decoder.DecodeElement(&config, &root) != nil {
-				return nil, errors.New("invalid NuGet packages.config")
+			if decoder.DecodeElement(target, &root) != nil {
+				return errors.New("invalid NuGet XML")
 			}
 			break
 		}
@@ -155,7 +148,7 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 				declared := nugetXMLEncoding.FindSubmatch(value.Inst)
 				if len(declared) == 2 && !strings.EqualFold(string(declared[1]), "utf-16") &&
 					!strings.EqualFold(string(declared[1]), encoding) {
-					return nil, errors.New("unexpected NuGet packages.config encoding")
+					return errors.New("unexpected NuGet XML encoding")
 				}
 			}
 			continue
@@ -164,7 +157,7 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 				continue
 			}
 		}
-		return nil, errors.New("invalid leading content in NuGet packages.config")
+		return errors.New("invalid leading content in NuGet XML")
 	}
 	for {
 		token, err := decoder.Token()
@@ -172,7 +165,7 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 			break
 		}
 		if err != nil {
-			return nil, errors.New("invalid trailing content in NuGet packages.config")
+			return errors.New("invalid trailing content in NuGet XML")
 		}
 		switch value := token.(type) {
 		case xml.Comment:
@@ -186,7 +179,21 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 				continue
 			}
 		}
-		return nil, errors.New("invalid trailing content in NuGet packages.config")
+		return errors.New("invalid trailing content in NuGet XML")
+	}
+	return nil
+}
+
+func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
+	var config struct {
+		XMLName xml.Name `xml:"packages"`
+		Items   []struct {
+			ID      string `xml:"id,attr"`
+			Version string `xml:"version,attr"`
+		} `xml:"package"`
+	}
+	if err := decodeNuGetXML(data, &config); err != nil {
+		return nil, err
 	}
 	if len(config.Items) > maxResultRecords {
 		return nil, errors.New("NuGet packages.config exceeds the scan record limit")

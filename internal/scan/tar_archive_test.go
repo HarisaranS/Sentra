@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"io"
 	"os"
 	"path/filepath"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -76,45 +78,65 @@ func TestTarArchiveFormatsAndNestedJAR(t *testing.T) {
 }
 
 func TestNuGetPackageArchive(t *testing.T) {
-	var archive bytes.Buffer
-	writer := zip.NewWriter(&archive)
-	entry, err := writer.Create("Demo.Library.nuspec")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = io.WriteString(entry, `<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>Demo.Library</id><version>1.2.3.0</version><license type="expression">MIT</license></metadata></package>`); err != nil {
-		t.Fatal(err)
-	}
-	if err = writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	name := filepath.Join(t.TempDir(), "demo.nupkg")
-	if err = os.WriteFile(name, archive.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	result, err := Archive(context.Background(), name)
-	if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "demo.library" || result.Packages[0].Version != "1.2.3" || result.Packages[0].License != "MIT" {
-		t.Fatalf("unexpected NuGet archive inventory: %+v, %v", result.Packages, err)
-	}
-	var bundle bytes.Buffer
-	outer := zip.NewWriter(&bundle)
-	member, err := outer.Create("packages/demo.nupkg")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := member.Write(archive.Bytes()); err != nil {
-		t.Fatal(err)
-	}
-	if err := outer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	name = filepath.Join(t.TempDir(), "bundle.zip")
-	if err := os.WriteFile(name, bundle.Bytes(), 0600); err != nil {
-		t.Fatal(err)
-	}
-	result, err = Archive(context.Background(), name)
-	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != "packages/demo.nupkg!/Demo.Library.nuspec" {
-		t.Fatalf("unexpected nested NuGet inventory: %+v, %v", result.Packages, err)
+	const document = `<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata><id>Demo.Library</id><version>1.2.3.0</version><license type="expression">MIT</license></metadata></package>`
+	for _, fixture := range []struct {
+		name  string
+		order binary.AppendByteOrder
+		bom   []byte
+	}{
+		{"utf-8", nil, nil},
+		{"utf-16le", binary.LittleEndian, []byte{0xff, 0xfe}},
+		{"utf-16be", binary.BigEndian, []byte{0xfe, 0xff}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			manifest := []byte(document)
+			if fixture.order != nil {
+				manifest = append([]byte(nil), fixture.bom...)
+				for _, code := range utf16.Encode([]rune(`<?xml version="1.0" encoding="utf-16"?>` + document)) {
+					manifest = fixture.order.AppendUint16(manifest, code)
+				}
+			}
+			var archive bytes.Buffer
+			writer := zip.NewWriter(&archive)
+			entry, err := writer.Create("Demo.Library.nuspec")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = entry.Write(manifest); err != nil {
+				t.Fatal(err)
+			}
+			if err = writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			name := filepath.Join(t.TempDir(), "demo.nupkg")
+			if err = os.WriteFile(name, archive.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Archive(context.Background(), name)
+			if err != nil || len(result.Packages) != 1 || result.Packages[0].Name != "demo.library" || result.Packages[0].Version != "1.2.3" || result.Packages[0].License != "MIT" {
+				t.Fatalf("unexpected NuGet archive inventory: %+v, %v", result.Packages, err)
+			}
+			var bundle bytes.Buffer
+			outer := zip.NewWriter(&bundle)
+			member, err := outer.Create("packages/demo.nupkg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := member.Write(archive.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if err := outer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			name = filepath.Join(t.TempDir(), "bundle.zip")
+			if err := os.WriteFile(name, bundle.Bytes(), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err = Archive(context.Background(), name)
+			if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != "packages/demo.nupkg!/Demo.Library.nuspec" {
+				t.Fatalf("unexpected nested NuGet inventory: %+v, %v", result.Packages, err)
+			}
+		})
 	}
 }
 

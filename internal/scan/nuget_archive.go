@@ -41,7 +41,7 @@ func (n *nugetManifest) observe(name string, data []byte) {
 			} `xml:"license"`
 		} `xml:"metadata"`
 	}
-	if xml.Unmarshal(data, &doc) != nil {
+	if decodeNuGetXML(data, &doc) != nil {
 		return
 	}
 	id := strings.TrimSpace(doc.Metadata.ID)
