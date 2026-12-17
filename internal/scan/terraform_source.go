@@ -43,6 +43,9 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		for _, property := range contextFields {
 			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: property})
 		}
+		if kind == "aws_lb" || kind == "aws_alb" {
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "access_logs"}}
+		}
 		if kind == "aws_instance" {
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
 		}
@@ -59,7 +62,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		pointer := "/resource/" + terraformPointerToken(kind) + "/" + terraformPointerToken(name)
-		if len(content.Blocks) == 1 {
+		if kind == "aws_instance" && len(content.Blocks) == 1 {
 			fields, _, diagnostics := content.Blocks[0].Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{
 				{Name: "http_tokens"}, {Name: "http_endpoint"},
 			}})
@@ -78,6 +81,23 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 			if err := appendIMDSFinding(result, "terraform", filename, pointer+"/metadata_options/0/http_tokens", 0, tokens, endpoint); err != nil {
 				return err
+			}
+		}
+		for index, logs := range content.Blocks {
+			if logs.Type != "access_logs" {
+				continue
+			}
+			fields, _, diagnostics := logs.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "enabled"}}})
+			if diagnostics.HasErrors() {
+				return fmt.Errorf("%q: invalid Terraform access_logs block at line %d", filename, diagnosticLine(diagnostics))
+			}
+			if attribute := fields.Attributes["enabled"]; attribute != nil {
+				span := attribute.Expr.Range()
+				flag := loadBalancerFlag{fmt.Sprintf("access_logs/%d/enabled", index), "access_logs.s3.enabled", raw[span.Start.Byte:span.End.Byte]}
+				if err := appendLoadBalancerChecks(result, "terraform", filename, pointer+"/", 0,
+					defaultOrString(properties["load_balancer_type"], "application"), []loadBalancerFlag{flag}); err != nil {
+					return err
+				}
 			}
 		}
 		if err := checkTerraformProperties(filename, kind, pointer, properties, result); err != nil {

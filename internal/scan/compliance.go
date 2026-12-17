@@ -23,7 +23,7 @@ func IaCControl(rule string) *ControlReference {
 	const rdsSecurityHub = "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
 	const neptune = "https://docs.aws.amazon.com/securityhub/latest/userguide/neptune-controls.html"
 	switch rule {
-	case "cloudformation-elb-access-logs-disabled":
+	case "cloudformation-elb-access-logs-disabled", "terraform-elb-access-logs-disabled":
 		return &ControlReference{"AWS Security Hub CSPM", "ELB.5", "https://docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html#elb-5"}
 	case "terraform-elb-desync-monitor", "cloudformation-elb-desync-monitor":
 		return &ControlReference{"AWS Security Hub CSPM", "ELB.12", "https://docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html#elb-12"}

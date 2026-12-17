@@ -505,3 +505,33 @@ func TestLoadBalancerCompliance(t *testing.T) {
 		})
 	}
 }
+
+func TestTerraformALBAccessLogging(t *testing.T) {
+	for name, raw := range map[string]string{
+		"main.tf": `resource "aws_lb" "app" {
+ access_logs { enabled = false }
+}`,
+		"main.tf.json": `{"resource":{"aws_alb":{"app":{"access_logs":[{"enabled":false}]}}}}`,
+		"plan.json": `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+		  {"mode":"managed","type":"aws_lb","values":{"access_logs":[{"enabled":false}]}},
+		  {"mode":"managed","type":"aws_lb","values":{"load_balancer_type":"network","access_logs":[{"enabled":false}]}},
+		  {"mode":"managed","type":"aws_lb","values":{"access_logs":[{"enabled":null}]}},
+		  {"mode":"managed","type":"aws_lb","values":{"access_logs":[{"enabled":true}]}}
+		]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != 1 {
+				t.Fatalf("expected one finding: %+v", result.Misconfigurations)
+			}
+			finding := result.Misconfigurations[0]
+			if finding.Control == nil || finding.Control.Control != "ELB.5" || !strings.HasSuffix(finding.Pointer, "/access_logs/0/enabled") {
+				t.Fatalf("unexpected finding: %+v", finding)
+			}
+		})
+	}
+}

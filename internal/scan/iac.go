@@ -231,6 +231,18 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 			}); err != nil {
 			return err
 		}
+		var accessLogs []struct {
+			Enabled json.RawMessage `json:"enabled"`
+		}
+		if json.Unmarshal(properties["access_logs"], &accessLogs) == nil {
+			for index, logs := range accessLogs {
+				flag := loadBalancerFlag{fmt.Sprintf("access_logs/%d/enabled", index), "access_logs.s3.enabled", logs.Enabled}
+				if err := appendLoadBalancerChecks(result, "terraform", filename, pointer+"/", 0,
+					defaultOrString(properties["load_balancer_type"], "application"), []loadBalancerFlag{flag}); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	for _, rule := range literalBooleanRules[kind] {
 		if rule.id == "rds-cluster-storage-unencrypted" && terraformClusterInheritsEncryption(properties) {
