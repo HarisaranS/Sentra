@@ -38,14 +38,19 @@ func (index *terraformRedirectIndex) collectTerraform(filename string, raw []byt
 				var source string
 				local := json.Unmarshal(terraformAttributeRaw(raw, fields.Attributes["source"]), &source) == nil &&
 					(strings.HasPrefix(source, "./") || strings.HasPrefix(source, "../"))
-				if local && fields.Attributes["count"] == nil && fields.Attributes["for_each"] == nil && !strings.ContainsAny(source, "\\${}:\x00") {
+				if local && !strings.ContainsAny(source, "\\${}:\x00") {
 					target = path.Join(dir, source)
 					if target == ".." || strings.HasPrefix(target, "../") {
 						target = ""
 					}
 				}
 			}
-			index.addTerraformAlias(dir+"/"+block.Type+"."+kind, target)
+			key := dir + "/" + block.Type + "." + kind
+			_, duplicate := index.aliases[key]
+			index.addTerraformAlias(key, target)
+			if block.Type == "module" && !duplicate && target != "" {
+				index.addTerraformFamily(key, fields.Attributes["count"], fields.Attributes["for_each"], nil)
+			}
 		case "resource":
 			if kind != "aws_lb_listener" && kind != "aws_alb_listener" {
 				continue
@@ -70,31 +75,38 @@ func (index *terraformRedirectIndex) collectTerraform(filename string, raw []byt
 				continue
 			}
 			index.add(key, nil)
-			family := terraformListenerFamily{protocol: retainListenerLiteral(protocol)}
-			if count != nil && each == nil {
-				n, err := strconv.ParseInt(string(terraformAttributeRaw(raw, count)), 10, 64)
-				if err == nil && n > 0 {
-					family.count = n
-				}
-			}
-			if each != nil && count == nil {
-				v, diagnostics := each.Expr.Value(nil)
-				if !diagnostics.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type().IsObjectType() {
-					family.keys = make(map[string]bool)
-					for key := range v.Type().AttributeTypes() {
-						family.keys[key] = true
-					}
-				}
-			}
-			if index.families == nil {
-				index.families = make(map[string]terraformListenerFamily)
-			}
-			if !index.overflow {
-				index.families[key] = family
-			}
+			index.addTerraformFamily(key, count, each, protocol)
 		}
 	}
 	return nil
+}
+
+func (index *terraformRedirectIndex) addTerraformFamily(key string, count, each *hcl.Attribute, protocol json.RawMessage) {
+	if count == nil && each == nil || index.overflow {
+		return
+	}
+	family := terraformListenerFamily{protocol: retainListenerLiteral(protocol)}
+	if count != nil && each == nil {
+		v, diagnostics := count.Expr.Value(nil)
+		if !diagnostics.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.Number {
+			n, accuracy := v.AsBigFloat().Int64()
+			if accuracy == 0 && n > 0 {
+				family.count = n
+			}
+		}
+	} else if count == nil {
+		v, diagnostics := each.Expr.Value(nil)
+		if !diagnostics.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type().IsObjectType() {
+			family.keys = make(map[string]bool)
+			for key := range v.Type().AttributeTypes() {
+				family.keys[key] = true
+			}
+		}
+	}
+	if index.families == nil {
+		index.families = make(map[string]terraformListenerFamily)
+	}
+	index.families[key] = family
 }
 
 func (index *terraformRedirectIndex) addTerraformAlias(key, target string) {
@@ -103,6 +115,7 @@ func (index *terraformRedirectIndex) addTerraformAlias(key, target string) {
 	}
 	if _, exists := index.aliases[key]; exists {
 		index.aliases[key] = ""
+		delete(index.families, key)
 	} else if len(index.aliases) >= maxResultRecords {
 		index.overflow = true
 	} else {
@@ -118,9 +131,16 @@ func (index *terraformRedirectIndex) resolveTerraform(key string) json.RawMessag
 		}
 		dir, ref := key[:separator], key[separator+1:]
 		if prefix, tail, module := strings.Cut(ref, "."); module && prefix == "module" {
-			name, output, ok := strings.Cut(tail, ".")
-			target := index.aliases[dir+"/module."+name]
-			if !ok || target == "" {
+			dot := strings.LastIndexByte(tail, '.')
+			if dot < 0 {
+				return nil
+			}
+			name, output := tail[:dot], tail[dot+1:]
+			name, selector, indexed := strings.Cut(name, "[")
+			moduleKey := dir + "/module." + name
+			family, repeated := index.families[moduleKey]
+			target := index.aliases[moduleKey]
+			if target == "" || indexed != repeated || indexed && !family.contains(strings.TrimSuffix(selector, "]")) {
 				return nil
 			}
 			key = index.aliases[target+"/output."+output]
@@ -132,12 +152,7 @@ func (index *terraformRedirectIndex) resolveTerraform(key string) json.RawMessag
 		}
 		family := index.families[dir+"/"+resource]
 		selector = strings.TrimSuffix(selector, "]")
-		var name string
-		if json.Unmarshal([]byte(selector), &name) == nil && strings.HasPrefix(selector, "\"") {
-			if family.keys[name] {
-				return family.protocol
-			}
-		} else if n, err := strconv.ParseInt(selector, 10, 64); err == nil && n >= 0 && n < family.count {
+		if family.contains(selector) {
 			return family.protocol
 		}
 		return nil
@@ -145,11 +160,20 @@ func (index *terraformRedirectIndex) resolveTerraform(key string) json.RawMessag
 	return nil
 }
 
+func (family terraformListenerFamily) contains(selector string) bool {
+	if strings.HasPrefix(selector, `"`) {
+		var name string
+		return json.Unmarshal([]byte(selector), &name) == nil && family.keys[name]
+	}
+	n, err := strconv.ParseInt(selector, 10, 64)
+	return err == nil && n >= 0 && n < family.count
+}
+
 func terraformListenerReference(filename string, raw []byte, attribute *hcl.Attribute) string {
 	if attribute == nil {
 		return ""
 	}
-	traversal, diagnostics := hcl.AbsTraversalForExpr(attribute.Expr)
+	expr := attribute.Expr
 	if strings.HasSuffix(filename, ".tf.json") {
 		var expression string
 		if json.Unmarshal(terraformAttributeRaw(raw, attribute), &expression) != nil {
@@ -159,9 +183,14 @@ func terraformListenerReference(filename string, raw []byte, attribute *hcl.Attr
 		if !ok || !strings.HasSuffix(ref, "}") {
 			return ""
 		}
-		traversal, diagnostics = hclsyntax.ParseTraversalAbs([]byte(strings.TrimSuffix(ref, "}")), filename, hcl.InitialPos)
+		parsed, diagnostics := hclsyntax.ParseExpression([]byte(strings.TrimSuffix(ref, "}")), filename, hcl.InitialPos)
+		if diagnostics.HasErrors() {
+			return ""
+		}
+		expr = parsed
 	}
-	if diagnostics.HasErrors() || len(traversal) < 3 || len(traversal) > 4 {
+	traversal := staticListenerTraversal(expr, 0)
+	if len(traversal) < 3 || len(traversal) > 4 {
 		return ""
 	}
 	name, ok := traversal[1].(hcl.TraverseAttr)
@@ -170,10 +199,7 @@ func terraformListenerReference(filename string, raw []byte, attribute *hcl.Attr
 		return ""
 	}
 	root := traversal.RootName()
-	if root == "module" && len(traversal) == 3 {
-		return root + "." + name.Name + "." + last.Name
-	}
-	if (root != "aws_lb_listener" && root != "aws_alb_listener") || last.Name != "arn" {
+	if root != "module" && ((root != "aws_lb_listener" && root != "aws_alb_listener") || last.Name != "arn") {
 		return ""
 	}
 	ref := root + "." + name.Name
@@ -185,11 +211,8 @@ func terraformListenerReference(filename string, raw []byte, attribute *hcl.Attr
 		switch selector.Key.Type() {
 		case cty.String:
 			key := selector.Key.AsString()
-			if strings.Contains(key, "/") {
-				return ""
-			}
 			quoted, _ := json.Marshal(key)
-			ref += "[" + string(quoted) + "]"
+			ref += "[" + strings.ReplaceAll(string(quoted), "/", "\\u002f") + "]"
 		case cty.Number:
 			n, accuracy := selector.Key.AsBigFloat().Int64()
 			if accuracy != 0 || n < 0 {
@@ -200,5 +223,41 @@ func terraformListenerReference(filename string, raw []byte, attribute *hcl.Attr
 			return ""
 		}
 	}
+	if root == "module" {
+		ref += "." + last.Name
+	}
 	return ref
+}
+
+func staticListenerTraversal(expr hcl.Expression, depth int) hcl.Traversal {
+	if depth >= 16 {
+		return nil
+	}
+	if traversal, diagnostics := hcl.AbsTraversalForExpr(expr); !diagnostics.HasErrors() {
+		return traversal
+	}
+	switch value := expr.(type) {
+	case *hclsyntax.ParenthesesExpr:
+		return staticListenerTraversal(value.Expression, depth+1)
+	case *hclsyntax.IndexExpr:
+		base := staticListenerTraversal(value.Collection, depth+1)
+		key, diagnostics := value.Key.Value(nil)
+		if len(base) > 0 && !diagnostics.HasErrors() && key.IsKnown() && !key.IsNull() {
+			return append(base, hcl.TraverseIndex{Key: key})
+		}
+	case *hclsyntax.RelativeTraversalExpr:
+		base := staticListenerTraversal(value.Source, depth+1)
+		if len(base) > 0 {
+			return append(base, value.Traversal...)
+		}
+	case *hclsyntax.ConditionalExpr:
+		condition, diagnostics := value.Condition.Value(nil)
+		if !diagnostics.HasErrors() && condition.IsKnown() && !condition.IsNull() && condition.Type() == cty.Bool {
+			if condition.True() {
+				return staticListenerTraversal(value.TrueResult, depth+1)
+			}
+			return staticListenerTraversal(value.FalseResult, depth+1)
+		}
+	}
+	return nil
 }

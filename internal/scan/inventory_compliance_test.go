@@ -804,3 +804,55 @@ output "unknown" { value = aws_lb_listener.named["missing"].arn }`,
 		t.Fatalf("unexpected indexed listener scope: %+v", result.Misconfigurations)
 	}
 }
+
+func TestALBIndexedModuleAndComputedReferences(t *testing.T) {
+	root := t.TempDir()
+	child := filepath.Join(root, "edge")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for filename, raw := range map[string]string{
+		filepath.Join(root, "main.tf"): `module "edge" {
+ source = "./edge"
+ count = 1 + 1
+}
+module "keyed" {
+ source = "./edge"
+ for_each = { "primary/edge" = true }
+}
+resource "aws_lb_listener_rule" "selected" {
+ listener_arn = (1 < 2 ? module.edge[1 + 0].http : module.edge[9].http)
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "keyed" {
+ listener_arn = module.keyed["primary/edge"].http
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "missing" {
+ listener_arn = module.edge[2].http
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "unknown" {
+ listener_arn = module.edge[var.index].http
+ action { type = "forward" }
+}`,
+		filepath.Join(child, "main.tf"): `resource "aws_lb_listener" "http" {
+ count = 2 * 2
+ protocol = "HTTP"
+}
+output "http" { value = aws_lb_listener.http[1 + 2].arn }`,
+	} {
+		if err := os.WriteFile(filename, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Infrastructure(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Misconfigurations) != 2 ||
+		result.Misconfigurations[0].Pointer != "/resource/aws_lb_listener_rule/selected/action" ||
+		result.Misconfigurations[1].Pointer != "/resource/aws_lb_listener_rule/keyed/action" {
+		t.Fatalf("unexpected static reference resolution: %+v", result.Misconfigurations)
+	}
+}
