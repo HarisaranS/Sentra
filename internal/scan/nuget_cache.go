@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -110,7 +111,45 @@ func deduplicateNuGetCachePackages(packages []Package, installed map[string]Pack
 
 const nugetConfigName = "NuGet.Config"
 
-func nugetConfigCacheRoot(name string, raw []byte) string {
+var nugetGuestEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+
+func validateNuGetGuestEnv(values map[string]string) error {
+	if len(values) > 32 {
+		return errors.New("VM scanning accepts at most 32 NuGet guest environment values")
+	}
+	for key, value := range values {
+		if !nugetGuestEnvName.MatchString(key) || value == "" || len(value) > 4096 ||
+			strings.ContainsAny(value, "\x00\r\n%") {
+			return errors.New("invalid NuGet guest environment assignment")
+		}
+	}
+	return nil
+}
+
+// NuGet expands percent-delimited names on Linux. Values come only from the
+// caller's explicit guest environment, and substitutions are never recursive.
+func expandNuGetGuestPath(configured string, environment map[string]string) string {
+	var output strings.Builder
+	for {
+		literal, remainder, found := strings.Cut(configured, "%")
+		if output.Len()+len(literal) > 4096 {
+			return ""
+		}
+		output.WriteString(literal)
+		if !found {
+			return output.String()
+		}
+		key, tail, closed := strings.Cut(remainder, "%")
+		value, exists := environment[key]
+		if !closed || !exists || !nugetGuestEnvName.MatchString(key) || output.Len()+len(value) > 4096 {
+			return ""
+		}
+		output.WriteString(value)
+		configured = tail
+	}
+}
+
+func nugetConfigCacheRoot(name string, raw []byte, environment map[string]string) string {
 	var config struct {
 		XMLName  xml.Name `xml:"configuration"`
 		Settings struct {
@@ -139,13 +178,13 @@ func nugetConfigCacheRoot(name string, raw []byte) string {
 			cache = ""
 		}
 	}
-	return resolveVMConfigPath(path.Dir(name), cache)
+	return resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(cache, environment))
 }
 
 // readVMNuGetCache discovers extracted packages without opening cached archives
 // or mounting the disk on the host.
 func readVMNuGetCache(ctx context.Context, files map[string][]byte,
-	list func(string) ([]string, error), read func(string) ([]byte, error), configs, customRoots []string) error {
+	list func(string) ([]string, error), read func(string) ([]byte, error), configs, customRoots []string, environment map[string]string) error {
 	homes, err := list("home")
 	if err != nil {
 		return err
@@ -183,7 +222,7 @@ func readVMNuGetCache(ctx context.Context, files map[string][]byte,
 		if err != nil {
 			return err
 		}
-		if root := nugetConfigCacheRoot(name, raw); root != "" {
+		if root := nugetConfigCacheRoot(name, raw, environment); root != "" {
 			roots = append(roots, root)
 		}
 	}

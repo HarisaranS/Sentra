@@ -129,6 +129,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			vmCaches.NuGet = append(vmCaches.NuGet, value)
 			return nil
 		})
+		flags.Func("nuget-env", "guest environment NAME=VALUE for NuGet.Config path expansion (repeatable)", func(value string) error {
+			name, assigned, ok := strings.Cut(value, "=")
+			if !ok || name == "" || assigned == "" {
+				return errors.New("expected a guest environment assignment NAME=VALUE")
+			}
+			if vmCaches.NuGetEnv == nil {
+				vmCaches.NuGetEnv = make(map[string]string)
+			}
+			if previous, exists := vmCaches.NuGetEnv[name]; exists && previous != assigned {
+				return errors.New("conflicting guest environment assignments")
+			}
+			vmCaches.NuGetEnv[name] = assigned
+			return nil
+		})
 		flags.StringVar(&guestfish, "guestfish", "/usr/bin/guestfish", "absolute path to trusted guestfish for XFS and Btrfs")
 		flags.StringVar(&erofs, "dump-erofs", "/usr/bin/dump.erofs", "absolute path to trusted dump.erofs with --cat support")
 		flags.StringVar(&debugfs, "debugfs", "/usr/sbin/debugfs", "absolute path to the trusted e2fsprogs debugfs executable")

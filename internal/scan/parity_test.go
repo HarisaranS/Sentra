@@ -369,8 +369,27 @@ func TestVMNuGetConfigCacheRoot(t *testing.T) {
 		`<configuration><config><add key="globalPackagesFolder" value="%NUGET_PACKAGES%"/></config></configuration>`:                                     "",
 		`<configuration><config><add key="globalPackagesFolder" value="../../../../outside"/></config></configuration>`:                                  "",
 	} {
-		if actual := nugetConfigCacheRoot("opt/build/app/NuGet.Config", []byte(xml)); actual != expected {
+		if actual := nugetConfigCacheRoot("opt/build/app/NuGet.Config", []byte(xml), nil); actual != expected {
 			t.Errorf("cache for %s: got %q, want %q", xml, actual, expected)
+		}
+	}
+}
+
+func TestVMNuGetGuestEnvironment(t *testing.T) {
+	const config = `<configuration><config><add key="globalPackagesFolder" value="%FIXTURE_CACHE%/packages" /></config></configuration>`
+	t.Setenv("FIXTURE_CACHE", "/host-cache")
+	for _, fixture := range []struct {
+		values   map[string]string
+		expected string
+	}{
+		{nil, ""},
+		{map[string]string{"FIXTURE_CACHE": "/opt/ci"}, "opt/ci/packages"},
+		{map[string]string{"FIXTURE_CACHE": "../../ci"}, "opt/ci/packages"},
+		{map[string]string{"FIXTURE_CACHE": "/../../outside"}, ""},
+		{map[string]string{"FIXTURE_CACHE": "%OTHER%", "OTHER": "/opt/ci"}, ""},
+	} {
+		if got := nugetConfigCacheRoot("opt/build/app/NuGet.Config", []byte(config), fixture.values); got != fixture.expected {
+			t.Errorf("guest cache path = %q, want %q", got, fixture.expected)
 		}
 	}
 }

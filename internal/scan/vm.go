@@ -35,8 +35,9 @@ func VMDiskWithTools(ctx context.Context, filename, debugfs, erofs, guestfish st
 
 // VMCachePaths lists additional cache locations inside the VM filesystem.
 type VMCachePaths struct {
-	PNPM  []string
-	NuGet []string
+	PNPM     []string
+	NuGet    []string
+	NuGetEnv map[string]string
 }
 
 // VMDiskWithCachePaths scans the standard and additional cache locations.
@@ -52,7 +53,10 @@ func VMDiskWithCachePaths(ctx context.Context, filename, debugfs, erofs, guestfi
 	if err != nil {
 		return Result{}, err
 	}
-	paths = VMCachePaths{PNPM: pnpmStores, NuGet: nugetCaches}
+	if err := validateNuGetGuestEnv(paths.NuGetEnv); err != nil {
+		return Result{}, err
+	}
+	paths.PNPM, paths.NuGet = pnpmStores, nugetCaches
 	file, err := openRegular(filename)
 	if err != nil {
 		return Result{}, err

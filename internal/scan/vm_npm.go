@@ -152,7 +152,7 @@ func readVMApplicationInventory(ctx context.Context, data map[string][]byte, lis
 	if err := readNPMProjects(ctx, data, list, read, workspaces, projects, paths.PNPM); err != nil {
 		return err
 	}
-	return readVMNuGetCache(ctx, data, list, read, configs, paths.NuGet)
+	return readVMNuGetCache(ctx, data, list, read, configs, paths.NuGet, paths.NuGetEnv)
 }
 
 func readNPMProjects(ctx context.Context, data map[string][]byte, list func(string) ([]string, error),
