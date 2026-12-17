@@ -456,3 +456,44 @@ Resources:
 		})
 	}
 }
+
+func TestLoadBalancerCompliance(t *testing.T) {
+	fixtures := map[string]string{
+		"main.tf": `resource "aws_lb" "app" {
+			enable_deletion_protection = false
+			drop_invalid_header_fields = false
+		}
+		resource "aws_lb" "network" {
+			load_balancer_type = "network"
+			drop_invalid_header_fields = false
+			enable_deletion_protection = var.enabled
+		}`,
+		"template.json": `{"Resources":{"App":{"Type":"AWS::ElasticLoadBalancingV2::LoadBalancer","Properties":{"LoadBalancerAttributes":[
+			{"Key":"deletion_protection.enabled","Value":"false"},
+			{"Key":"routing.http.drop_invalid_header_fields.enabled","Value":"false"},
+			{"Key":"routing.http.drop_invalid_header_fields.enabled","Value":{"Ref":"Configured"}}
+		]}}}}`,
+	}
+	for name, raw := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != 2 {
+				t.Fatalf("expected two literal findings: %+v", result.Misconfigurations)
+			}
+			controls := map[string]bool{}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || finding.Pointer == "" {
+					t.Fatalf("missing location or mapping: %+v", finding)
+				}
+				controls[finding.Control.Control] = true
+			}
+			if !controls["ELB.4"] || !controls["ELB.6"] {
+				t.Fatalf("wrong control mapping: %v", controls)
+			}
+		})
+	}
+}

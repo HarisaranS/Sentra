@@ -23,6 +23,10 @@ func IaCControl(rule string) *ControlReference {
 	const rdsSecurityHub = "https://docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html"
 	const neptune = "https://docs.aws.amazon.com/securityhub/latest/userguide/neptune-controls.html"
 	switch rule {
+	case "terraform-elb-invalid-headers", "cloudformation-elb-invalid-headers":
+		return &ControlReference{"AWS Security Hub CSPM", "ELB.4", "https://docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html#elb-4"}
+	case "terraform-elb-deletion-protection", "cloudformation-elb-deletion-protection":
+		return &ControlReference{"AWS Security Hub CSPM", "ELB.6", "https://docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html#elb-6"}
 	case "terraform-ecr-mutable-tags", "cloudformation-ecr-mutable-tags":
 		return &ControlReference{"AWS Security Hub CSPM", "ECR.2", "https://docs.aws.amazon.com/securityhub/latest/userguide/ecr-controls.html"}
 	case "terraform-iam-password-length-below-benchmark":

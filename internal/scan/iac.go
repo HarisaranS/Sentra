@@ -211,6 +211,8 @@ func terraformPointerToken(value string) string {
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
 var terraformContextFields = map[string][]string{
+	"aws_lb":                          {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields"},
+	"aws_alb":                         {"load_balancer_type", "enable_deletion_protection", "drop_invalid_header_fields"},
 	"aws_iam_account_password_policy": {"minimum_password_length", "password_reuse_prevention"},
 	"aws_rds_cluster":                 rdsClusterRestoreFields,
 	"aws_ecr_repository":              {"image_tag_mutability"},
@@ -219,6 +221,16 @@ var terraformContextFields = map[string][]string{
 }
 
 func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
+	if kind == "aws_lb" || kind == "aws_alb" {
+		if err := appendLoadBalancerChecks(result, "terraform", filename, pointer+"/", 0,
+			defaultOrString(properties["load_balancer_type"], "application"),
+			[]loadBalancerFlag{
+				{"enable_deletion_protection", "deletion_protection.enabled", properties["enable_deletion_protection"]},
+				{"drop_invalid_header_fields", "routing.http.drop_invalid_header_fields.enabled", properties["drop_invalid_header_fields"]},
+			}); err != nil {
+			return err
+		}
+	}
 	for _, rule := range literalBooleanRules[kind] {
 		if rule.id == "rds-cluster-storage-unencrypted" && terraformClusterInheritsEncryption(properties) {
 			continue

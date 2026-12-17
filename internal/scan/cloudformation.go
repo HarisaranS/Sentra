@@ -84,6 +84,24 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		resource := template.Resources[name]
 		properties := resource.Properties
 		pointer := "/Resources/" + strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1") + "/Properties/"
+		if resource.Type == "AWS::ElasticLoadBalancingV2::LoadBalancer" {
+			var attributes []struct {
+				Key   string          `json:"Key"`
+				Value json.RawMessage `json:"Value"`
+			}
+			if json.Unmarshal(properties["LoadBalancerAttributes"], &attributes) == nil {
+				flags := make([]loadBalancerFlag, 0, len(attributes))
+				for index, attribute := range attributes {
+					flags = append(flags, loadBalancerFlag{
+						fmt.Sprintf("LoadBalancerAttributes/%d/Value", index), attribute.Key, attribute.Value,
+					})
+				}
+				if err := appendLoadBalancerChecks(result, "cloudformation", filename, pointer, document,
+					defaultOrString(properties["Type"], "application"), flags); err != nil {
+					return err
+				}
+			}
+		}
 		if resource.Type == "AWS::ECR::Repository" {
 			if err := appendECRTagFinding(result, "cloudformation", filename, pointer+"ImageTagMutability", document, properties["ImageTagMutability"]); err != nil {
 				return err
