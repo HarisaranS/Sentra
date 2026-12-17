@@ -105,6 +105,7 @@ func VMDiskWithCachePaths(ctx context.Context, filename, debugfs, erofs, guestfi
 	}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	var copied int64
+	var graphCount, graphStart, graphEnd int
 	for _, partition := range partitions {
 		source := disk
 		if partition.offset != 0 {
@@ -127,7 +128,7 @@ func VMDiskWithCachePaths(ctx context.Context, filename, debugfs, erofs, guestfi
 				return Result{}, err
 			}
 		}
-		packages, err := scanVMFilesystem(ctx, partition.filesystem, debugfs, erofs, guestfish, source, paths)
+		inventory, err := scanVMFilesystem(ctx, partition.filesystem, debugfs, erofs, guestfish, source, paths)
 		if source != disk {
 			err = errors.Join(err, source.Close(), os.Remove(source.Name()))
 		}
@@ -135,24 +136,53 @@ func VMDiskWithCachePaths(ctx context.Context, filename, debugfs, erofs, guestfi
 			return Result{}, err
 		}
 
-		if recordCount(result)+len(packages) > maxResultRecords {
+		if recordCount(result)+len(inventory.Packages) > maxResultRecords {
 			return Result{}, errors.New("VM inventory exceeds the scan record limit")
 		}
-		for _, pkg := range packages {
+		addedAt := len(result.Packages)
+		for _, pkg := range inventory.Packages {
 			if partition.label != "" {
 				pkg.Source = partition.label + "/" + pkg.Source
 			}
 			result.Packages = append(result.Packages, pkg)
 		}
+		if inventory.sbomVEX != nil {
+			graphCount++
+			if graphCount == 1 {
+				result.sbomVEX = inventory.sbomVEX
+				graphStart, graphEnd = addedAt, len(result.Packages)
+			} else {
+				// Multiple subjects cannot share the disk's OpenVEX scope.
+				result.sbomVEX = nil
+			}
+		}
+	}
+	if result.sbomVEX != nil && !result.sbomVEX.addOutsideVMInventory(result.Packages[:graphStart], result.Packages[graphEnd:]) {
+		result.sbomVEX = nil
 	}
 	return result, nil
 }
 
-func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish string, file *os.File, paths VMCachePaths) ([]Package, error) {
+func (scope *sbomVEXScope) addOutsideVMInventory(before, after []Package) bool {
+	if len(before)+len(after) > maxResultRecords-len(scope.graph.Components) {
+		return false
+	}
+	for i, pkg := range slices.Concat(before, after) {
+		identity := pkg
+		identity.Source, identity.License = "", ""
+		delete(scope.dependencies, identity)
+		scope.graph.Components = append(scope.graph.Components, SBOMNode{
+			Ref: "sentra-vm-outside-" + strconv.Itoa(i), Package: pkg,
+		})
+	}
+	return true
+}
+
+func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish string, file *os.File, paths VMCachePaths) (Result, error) {
 	if kind == "xfs" || kind == "btrfs" {
 		data, err := readVMGuestFilesystem(ctx, guestfish, kind, file, paths)
 		if err != nil {
-			return nil, err
+			return Result{}, err
 		}
 		return vmInventory(ctx, data)
 	}
@@ -161,20 +191,20 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		if kind != "ext" {
 			raw, err := readVMFilesystemFile(ctx, kind, erofs, file, name)
 			if err != nil {
-				return nil, err
+				return Result{}, err
 			}
 			data[name] = raw
 			continue
 		}
 		raw, err := readVMExtInventoryFile(ctx, executable, file, name)
 		if err != nil {
-			return nil, err
+			return Result{}, err
 		}
 		data[name] = raw
 	}
 	if data[dpkgStatus] == nil {
 		if err := readVMDebStatusFragments(ctx, kind, executable, erofs, file, data); err != nil {
-			return nil, err
+			return Result{}, err
 		}
 	}
 	list := func(name string) ([]string, error) {
@@ -209,7 +239,7 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		return nil, nil
 	}
 	if err := readVMApplicationInventory(ctx, data, list, read, paths); err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	return vmInventory(ctx, data)
 }
@@ -244,20 +274,33 @@ func readVMExtInventoryFile(ctx context.Context, executable string, file *os.Fil
 	return raw, nil
 }
 
-func vmInventory(ctx context.Context, data map[string][]byte) ([]Package, error) {
+func vmInventory(ctx context.Context, data map[string][]byte) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	names := slices.Sorted(maps.Keys(data))
 	if err := addOSInventory(ctx, &result, func(name string) []byte { return data[name] }, names...); err != nil {
-		return nil, err
+		return Result{}, err
 	}
+	var npmGraph npmSBOMInput
 	for _, name := range names {
+		if isNPMLock(name) {
+			packages, err := npmPackages(data[name], name)
+			if err != nil {
+				return Result{}, fmt.Errorf("VM npm lockfile %q: %w", name, err)
+			}
+			if recordCount(result)+len(packages) > maxResultRecords {
+				return Result{}, errors.New("VM npm inventory exceeds the scan record limit")
+			}
+			result.Packages = append(result.Packages, packages...)
+			npmGraph.observeArtifact(name, data[name], false)
+		}
 		if npmName := installedNPMName(name); npmName != "" {
 			if err := appendInstalledNPM(&result, npmName, name, data[name]); err != nil {
-				return nil, err
+				return Result{}, err
 			}
 		}
 	}
-	return result.Packages, nil
+	npmGraph.apply(&result, true)
+	return result, nil
 }
 
 func debugfsRead(ctx context.Context, executable string, file *os.File, operation string, limit int64) ([]byte, string, error) {

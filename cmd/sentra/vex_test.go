@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -916,6 +917,102 @@ func TestSPDXMixedGraphRetainsRPMModule(t *testing.T) {
 			}
 			if (rpms == 1) != test.wantModule {
 				t.Fatalf("unexpected modular RPM inventory: %+v", result.Packages)
+			}
+		})
+	}
+}
+
+func TestOpenVEXPartitionedVMWorkspaceRoundTrip(t *testing.T) {
+	for _, tool := range []string{"/usr/sbin/mke2fs", "/usr/sbin/debugfs", "/usr/sbin/sfdisk"} {
+		if _, err := os.Stat(tool); err != nil {
+			t.Skipf("requires %s", tool)
+		}
+	}
+	first, second, fixtures := t.TempDir(), t.TempDir(), t.TempDir()
+	write := func(root, name, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		testFile(t, root, name, []byte(content))
+	}
+	write(first, "app/package-lock.json", `{"lockfileVersion":3,"packages":{
+		"":{"name":"vm-app","version":"2.0.0","workspaces":["packages/*"]},
+		"node_modules/member":{"resolved":"packages/member","link":true},
+		"packages/member":{"name":"member","version":"1.0.0","dependencies":{"demo":"1.0.0","duplicate":"1.0.0"}},
+		"node_modules/demo":{"version":"1.0.0"},
+		"node_modules/duplicate":{"version":"1.0.0"}
+	}}`)
+	write(first, "app/node_modules/demo/package.json", `{"name":"demo","version":"1.0.0"}`)
+	write(first, "app/node_modules/duplicate/package.json", `{"name":"duplicate","version":"1.0.0"}`)
+	write(second, "node_modules/duplicate/package.json", `{"name":"duplicate","version":"1.0.0"}`)
+	write(second, "usr/lib/os-release", "ID=debian\nVERSION_ID=12\n")
+	write(second, "var/lib/dpkg/status", "Package: fixture\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.2.3-1\n\n")
+	diskPath := filepath.Join(fixtures, "partitioned.raw")
+	disk, err := os.Create(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer disk.Close()
+	const sectors, sectorSize = 32768, 512
+	start := uint32(2048)
+	var mbr [sectorSize]byte
+	mbr[510], mbr[511] = 0x55, 0xaa
+	for index, root := range []string{first, second} {
+		filename := filepath.Join(fixtures, fmt.Sprintf("part%d.ext4", index))
+		cmd := exec.Command("/usr/sbin/mke2fs", "-q", "-t", "ext4", "-d", root, filename, "16M")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build ext4 fixture: %v: %s", err, output)
+		}
+		data, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(data) != sectors*sectorSize {
+			t.Fatalf("unexpected partition size %d", len(data))
+		}
+		entry := mbr[446+16*index:]
+		entry[4] = 0x83
+		binary.LittleEndian.PutUint32(entry[8:], start)
+		binary.LittleEndian.PutUint32(entry[12:], sectors)
+		if _, err := disk.WriteAt(data, int64(start)*sectorSize); err != nil {
+			t.Fatal(err)
+		}
+		start += sectors
+	}
+	if _, err := disk.WriteAt(mbr[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	db := testFile(t, fixtures, "db.json", []byte(`{"schema_version":1,"advisories":[
+		{"id":"DEMO","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"OTHER-PARTITION","ecosystem":"npm","package":"duplicate","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"DEBIAN","ecosystem":"deb:debian:12","package":"fixture","affected_versions":["1.2.3-1"],"severity":"high"}]}`))
+	vex := testFile(t, fixtures, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/disk","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"DEMO","aliases":["OTHER-PARTITION","DEBIAN"]},"status":"fixed","products":[
+			{"@id":"pkg:npm/vm-app@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"},{"@id":"pkg:npm/duplicate@1.0.0"},{"@id":"pkg:deb/debian/fixture@1.2.3-1?arch=amd64&distro=debian-12"}]}]}]}`))
+	for _, format := range []string{"cyclonedx", "spdx"} {
+		t.Run(format, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(context.Background(), []string{"vm", "--format", format, diskPath}, &stdout, &stderr); code != 0 {
+				t.Fatalf("VM scan exited %d: %s", code, &stderr)
+			}
+			bom := testFile(t, fixtures, format+".json", stdout.Bytes())
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != 1 {
+				t.Fatalf("expected cross-partition inventory to stay active, got %d: %s", code, &stderr)
+			}
+			var result scan.Result
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 3 {
+				t.Fatalf("missing VM findings: %s", &stdout)
+			}
+			for _, item := range *result.Vulnerabilities {
+				if (item.VEX != nil) != (item.ID == "DEMO") {
+					t.Fatalf("assessment crossed the VM partition boundary: %+v", item)
+				}
 			}
 		})
 	}

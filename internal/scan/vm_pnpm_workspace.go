@@ -300,7 +300,7 @@ func vmWorkspaceMembers(ctx context.Context, root string, patterns []vmWorkspace
 		slices.Sort(names)
 		for _, name := range names {
 			if !vmStoreComponent.MatchString(name) || name == "." || name == ".." ||
-				name == ".git" || name == "node_modules" || name == pnpmWorkspaceMarker {
+				name == ".git" || name == "node_modules" || isVMInventoryMarker(name) {
 				continue
 			}
 			next := path.Join(rel, name)

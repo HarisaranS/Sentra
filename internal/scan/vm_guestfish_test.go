@@ -68,7 +68,8 @@ func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
 				strings.Contains(commands.String(), "fixture.md5sums") || strings.Contains(commands.String(), "bad\nname") {
 				t.Fatalf("unexpected guestfish commands: %s", &commands)
 			}
-			packages, err := vmInventory(context.Background(), data)
+			inventory, err := vmInventory(context.Background(), data)
+			packages := inventory.Packages
 			if err != nil || len(packages) != 1 || packages[0].Source != name {
 				t.Fatalf("unexpected distroless inventory: %+v, %v", packages, err)
 			}

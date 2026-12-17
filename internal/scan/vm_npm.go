@@ -86,12 +86,21 @@ func resolveVMConfigPath(project, configured string) string {
 
 const pnpmWorkspaceMarker = "pnpm-workspace.yaml"
 
+func isVMNPMLockMarker(name string) bool {
+	return name == path.Base(name) && isNPMLock(name)
+}
+
 func isVMInventoryMarker(name string) bool {
-	return name == pnpmWorkspaceMarker || strings.EqualFold(name, nugetConfigName)
+	return name == pnpmWorkspaceMarker || name == "package.json" || isVMNPMLockMarker(name) || strings.EqualFold(name, nugetConfigName)
+}
+
+type vmApplicationFiles struct {
+	workspaces, configs, npmLocks, npmProjects []string
 }
 
 // Discovery visits a bounded set of directories for package-manager metadata.
-func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string, error)) (workspaces, configs []string, err error) {
+func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string, error)) (vmApplicationFiles, error) {
+	var discovered vmApplicationFiles
 	const maxDirectories, maxDepth = 128, 5
 	type entry struct {
 		name  string
@@ -100,20 +109,26 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 	queue := []entry{{".", 0}}
 	for index := 0; index < len(queue); index++ {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return vmApplicationFiles{}, err
 		}
 		dir := queue[index]
 		names, err := list(dir.name)
 		if err != nil {
-			return nil, nil, err
+			return vmApplicationFiles{}, err
 		}
 		slices.Sort(names)
 		for _, name := range names {
+			if isVMNPMLockMarker(name) {
+				discovered.npmLocks = append(discovered.npmLocks, path.Join(dir.name, name))
+			}
+			if name == "package.json" {
+				discovered.npmProjects = append(discovered.npmProjects, dir.name)
+			}
 			if name == pnpmWorkspaceMarker {
-				workspaces = append(workspaces, dir.name)
+				discovered.workspaces = append(discovered.workspaces, dir.name)
 			}
 			if strings.EqualFold(name, nugetConfigName) {
-				configs = append(configs, path.Join(dir.name, name))
+				discovered.configs = append(discovered.configs, path.Join(dir.name, name))
 			}
 		}
 		if dir.depth >= maxDepth {
@@ -136,23 +151,38 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 			queue = append(queue, entry{name, dir.depth + 1})
 		}
 	}
-	return workspaces, configs, nil
+	return discovered, nil
 }
 
 func readVMApplicationInventory(ctx context.Context, data map[string][]byte, list func(string) ([]string, error),
 	read func(string) ([]byte, error), paths VMCachePaths) error {
-	workspaces, configs, err := discoverVMApplicationFiles(ctx, list)
+	discovered, err := discoverVMApplicationFiles(ctx, list)
 	if err != nil {
 		return err
 	}
-	var projects []string
+	projects := discovered.npmProjects
+	remaining := 2 * maxLockBytes
+	for _, name := range discovered.npmLocks {
+		raw, err := read(name)
+		if err != nil {
+			return err
+		}
+		if len(raw) > remaining {
+			return errors.New("VM npm lockfiles exceed the cumulative size limit")
+		}
+		if raw != nil {
+			remaining -= len(raw)
+			data[name] = raw
+			projects = append(projects, path.Dir(name))
+		}
+	}
 	for _, name := range vmNPMRoots {
 		projects = append(projects, path.Dir(name))
 	}
-	if err := readNPMProjects(ctx, data, list, read, workspaces, projects, paths.PNPM); err != nil {
+	if err := readNPMProjects(ctx, data, list, read, discovered.workspaces, projects, paths.PNPM); err != nil {
 		return err
 	}
-	return readVMNuGetCache(ctx, data, list, read, configs, paths.NuGet, paths.NuGetEnv)
+	return readVMNuGetCache(ctx, data, list, read, discovered.configs, paths.NuGet, paths.NuGetEnv)
 }
 
 func readNPMProjects(ctx context.Context, data map[string][]byte, list func(string) ([]string, error),
@@ -229,7 +259,7 @@ func readNPMProjects(ctx context.Context, data map[string][]byte, list func(stri
 				}
 			case dir.kind == "modules" && base == ".pnpm":
 				enqueue(name, "store")
-			case strings.Contains(base, "/") || !npmTarName.MatchString(strings.TrimPrefix(base, "@")):
+			case isVMInventoryMarker(base) || strings.Contains(base, "/") || !npmTarName.MatchString(strings.TrimPrefix(base, "@")):
 				continue
 			case dir.kind == "modules" && strings.HasPrefix(base, "@"):
 				enqueue(name, "scope")
