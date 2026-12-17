@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"regexp"
 	"slices"
@@ -68,6 +69,71 @@ func nugetPackages(filename string, data []byte) ([]Package, error) {
 	return packages, nil
 }
 
+func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
+	var config struct {
+		XMLName xml.Name `xml:"packages"`
+		Items   []struct {
+			ID      string `xml:"id,attr"`
+			Version string `xml:"version,attr"`
+		} `xml:"package"`
+	}
+	if xml.Unmarshal(data, &config) != nil {
+		return nil, errors.New("invalid NuGet packages.config")
+	}
+	if len(config.Items) > maxResultRecords {
+		return nil, errors.New("NuGet packages.config exceeds the scan record limit")
+	}
+	packages := make([]Package, 0, len(config.Items))
+	for _, item := range config.Items {
+		pkg, err := nugetPackageCoordinate(filename, item.ID+"/"+item.Version)
+		if err != nil {
+			return nil, err
+		}
+		packages = append(packages, pkg)
+	}
+	return packages, nil
+}
+
+// NuGet restore writes a flat library table covering all restored targets.
+func nugetAssetsPackages(filename string, data []byte) ([]Package, error) {
+	var assets struct {
+		Version   int
+		Libraries map[string]struct{ Type string }
+	}
+	if json.Unmarshal(data, &assets) != nil || assets.Version != 3 || assets.Libraries == nil {
+		return nil, errors.New("invalid or unsupported NuGet restore assets file")
+	}
+	var packages []Package
+	seen := make(map[Package]bool)
+	for coordinate, library := range assets.Libraries {
+		if library.Type != "package" {
+			continue
+		}
+		pkg, err := nugetPackageCoordinate(filename, coordinate)
+		if err != nil {
+			return nil, err
+		}
+		if !seen[pkg] {
+			if len(packages) >= maxResultRecords {
+				return nil, errors.New("NuGet restore inventory exceeds the scan record limit")
+			}
+			seen[pkg] = true
+			packages = append(packages, pkg)
+		}
+	}
+	sortPackages(packages)
+	return packages, nil
+}
+
+func nugetPackageCoordinate(filename, coordinate string) (Package, error) {
+	name, rawVersion, ok := strings.Cut(coordinate, "/")
+	version, valid := canonicalNuGet(rawVersion)
+	if !ok || !valid || !nugetName.MatchString(name) {
+		return Package{}, errors.New("invalid NuGet package coordinate")
+	}
+	return Package{Ecosystem: "nuget", Name: strings.ToLower(name), Version: version, Source: filename}, nil
+}
+
 func dotnetRuntimePackages(filename string, data []byte) ([]Package, error) {
 	var manifest struct {
 		RuntimeTarget struct{ Name string }
@@ -86,15 +152,14 @@ func dotnetRuntimePackages(filename string, data []byte) ([]Package, error) {
 		if manifest.Libraries[coordinate].Type != "package" {
 			continue
 		}
-		name, rawVersion, ok := strings.Cut(coordinate, "/")
-		version, valid := canonicalNuGet(rawVersion)
-		if !ok || !valid || !nugetName.MatchString(name) {
-			return nil, errors.New("invalid .NET runtime package identity")
+		pkg, err := nugetPackageCoordinate(filename, coordinate)
+		if err != nil {
+			return nil, err
 		}
 		if len(packages) >= maxResultRecords {
 			return nil, errors.New(".NET runtime inventory exceeds the scan record limit")
 		}
-		packages = append(packages, Package{Ecosystem: "nuget", Name: strings.ToLower(name), Version: version, Source: filename})
+		packages = append(packages, pkg)
 	}
 	slices.SortFunc(packages, func(a, b Package) int {
 		if c := strings.Compare(a.Name, b.Name); c != 0 {

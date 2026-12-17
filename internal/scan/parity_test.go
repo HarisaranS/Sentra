@@ -199,3 +199,49 @@ func TestGitPNPMWorkspaceSnapshots(t *testing.T) {
 		t.Fatalf("staged deletion retained package: %+v, %v", result.Packages, err)
 	}
 }
+
+func TestNuGetRestoreAssetsInventory(t *testing.T) {
+	const name = "obj/project.assets.json"
+	const assets = `{"version":3,"targets":{"net8.0":{},"net9.0":{}},"libraries":{
+		"Fixture.Package/1.02.3.0":{"type":"package"},
+		"fixture.package/1.2.3":{"type":"package"},
+		"Other.Dependency/2.0.0-beta.2":{"type":"package"},
+		"Local.csproj/1.0.0":{"type":"project"}
+	}}`
+	root := t.TempDir()
+	filename := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, []byte(assets), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Directory(context.Background(), root)
+	if err != nil || len(result.Packages) != 2 {
+		t.Fatalf("unexpected NuGet inventory: %+v, %v", result.Packages, err)
+	}
+	for index, identity := range []struct{ name, version string }{{"fixture.package", "1.2.3"}, {"other.dependency", "2.0.0-beta.2"}} {
+		pkg := result.Packages[index]
+		if pkg.Ecosystem != "nuget" || pkg.Source != name || pkg.Name != identity.name || pkg.Version != identity.version {
+			t.Fatalf("unexpected NuGet package: %+v", pkg)
+		}
+	}
+	if _, err := additionalPackages(name, []byte(`{"version":3,"libraries":{"bad/1.0.0/extra":{"type":"package"}}}`)); err == nil {
+		t.Fatal("accepted a malformed package coordinate")
+	}
+}
+
+func TestNuGetLegacyPackagesConfigInventory(t *testing.T) {
+	input := []byte(`<?xml version="1.0" encoding="utf-8"?>
+<packages>
+  <package id="Example.Dependency" version="1.02.3.0" targetFramework="net48" />
+  <package id="example.dependency" version="1.2.3" targetFramework="net472" />
+</packages>`)
+	name := "legacy/packages.config"
+	packages, err := additionalPackages(name, input)
+	if err != nil || len(packages) != 1 || packages[0] != (Package{
+		Ecosystem: "nuget", Name: "example.dependency", Version: "1.2.3", Source: name,
+	}) {
+		t.Fatalf("unexpected legacy inventory: %+v, %v", packages, err)
+	}
+}
