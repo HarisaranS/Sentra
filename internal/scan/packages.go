@@ -52,6 +52,7 @@ func inventoryPaths() []string {
 type osInventoryMetadata struct {
 	files            map[string][]byte
 	debFragmentBytes int
+	npm              npmTreeMetadata
 }
 
 func (m *osInventoryMetadata) store(name string, data []byte) error {
@@ -69,7 +70,10 @@ func (m *osInventoryMetadata) store(name string, data []byte) error {
 }
 
 func (m *osInventoryMetadata) addTo(ctx context.Context, result *Result) error {
-	return addOSInventory(ctx, result, func(name string) []byte { return m.files[name] }, slices.Sorted(maps.Keys(m.files))...)
+	if err := addOSInventory(ctx, result, func(name string) []byte { return m.files[name] }, slices.Sorted(maps.Keys(m.files))...); err != nil {
+		return err
+	}
+	return m.npm.addTo(ctx, result)
 }
 
 func addOSInventory(ctx context.Context, result *Result, metadata func(string) []byte, paths ...string) error {

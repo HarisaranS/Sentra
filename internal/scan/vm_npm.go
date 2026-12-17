@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -75,7 +76,68 @@ func vmProjectStore(project string, config []byte) string {
 	return paths[0]
 }
 
+const pnpmWorkspaceMarker = "pnpm-workspace.yaml"
+
+// Discovery visits a bounded set of directories and uses the workspace file
+// as a marker.
+func discoverVMWorkspaces(ctx context.Context, list func(string) ([]string, error)) ([]string, error) {
+	const maxDirectories, maxDepth = 128, 5
+	type entry struct {
+		name  string
+		depth int
+	}
+	queue := []entry{{".", 0}}
+	var projects []string
+	for index := 0; index < len(queue); index++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		dir := queue[index]
+		names, err := list(dir.name)
+		if err != nil {
+			return nil, err
+		}
+		slices.Sort(names)
+		if slices.Contains(names, pnpmWorkspaceMarker) {
+			projects = append(projects, dir.name)
+		}
+		if dir.depth >= maxDepth {
+			continue
+		}
+		for _, base := range names {
+			if len(queue) == maxDirectories {
+				break
+			}
+			if !vmStoreComponent.MatchString(base) || strings.HasPrefix(base, ".") ||
+				base == "node_modules" || base == pnpmWorkspaceMarker {
+				continue
+			}
+			name := path.Join(dir.name, base)
+			switch name {
+			case "boot", "dev", "etc", "proc", "run", "sys", "usr/bin", "usr/include", "usr/lib", "usr/share",
+				"var/cache", "var/log":
+				continue
+			}
+			queue = append(queue, entry{name, dir.depth + 1})
+		}
+	}
+	return projects, nil
+}
+
 func readVMNPMInventory(ctx context.Context, data map[string][]byte, list func(string) ([]string, error), read func(string) ([]byte, error), pnpmStores ...string) error {
+	workspaces, err := discoverVMWorkspaces(ctx, list)
+	if err != nil {
+		return err
+	}
+	var projects []string
+	for _, name := range vmNPMRoots {
+		projects = append(projects, path.Dir(name))
+	}
+	return readNPMProjects(ctx, data, list, read, workspaces, projects, pnpmStores)
+}
+
+func readNPMProjects(ctx context.Context, data map[string][]byte, list func(string) ([]string, error),
+	read func(string) ([]byte, error), workspaces, projects, pnpmStores []string) error {
 	const maxDirectories = 2048
 	type directory struct {
 		name string
@@ -90,9 +152,30 @@ func readVMNPMInventory(ctx context.Context, data map[string][]byte, list func(s
 			queue = append(queue, entry)
 		}
 	}
-	for _, name := range vmNPMRoots {
-		enqueue(name, "modules")
-		project := path.Dir(name)
+	remainingWorkspaceDirectories := 256
+	for _, workspace := range workspaces {
+		raw, err := read(path.Join(workspace, pnpmWorkspaceMarker))
+		if err != nil {
+			return err
+		}
+		patterns, err := readVMWorkspacePatterns(raw)
+		if err != nil {
+			return err
+		}
+		members, err := vmWorkspaceMembers(ctx, workspace, patterns, &remainingWorkspaceDirectories, list, read)
+		if err != nil {
+			return err
+		}
+		projects = append(projects, members...)
+	}
+	projects = append(projects, workspaces...)
+	visitedProjects := make(map[string]bool)
+	for _, project := range projects {
+		if visitedProjects[project] {
+			continue
+		}
+		visitedProjects[project] = true
+		enqueue(path.Join(project, "node_modules"), "modules")
 		config, err := read(path.Join(project, ".npmrc"))
 		if err != nil {
 			return err

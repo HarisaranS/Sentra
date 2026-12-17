@@ -176,6 +176,14 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 				return err
 			}
 		}
+		if metadata != nil && isNPMTreeMetadata(name) {
+			if err := metadata.npm.store(name, data); err != nil {
+				return err
+			}
+			if installedNPMName(name) != "" {
+				continue
+			}
+		}
 		if observe != nil {
 			observe(name, data)
 		}

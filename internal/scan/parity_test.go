@@ -141,3 +141,61 @@ func TestLegacyGradleLockfileThroughFilesystemScan(t *testing.T) {
 		t.Fatal("accepted a unified lock entry in a legacy configuration lockfile")
 	}
 }
+
+func TestGitPNPMWorkspaceSnapshots(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires Git")
+	}
+	dir := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=test@example.test", "-c", "user.name=Test", "-c", "commit.gpgsign=false"}, args...)...)
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	write := func(name, content string) {
+		t.Helper()
+		filename := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const manifest = "app/packages/core/store/dep@1.2.3/node_modules/dep/package.json"
+	const memberConfig = "app/packages/core/.npmrc"
+	git("init", "-q")
+	write("app/pnpm-workspace.yaml", "packages: ['packages/*', '!packages/skip']\n")
+	write("app/packages/core/package.json", `{"name":"core"}`)
+	write(memberConfig, "virtual-store-dir=unselected\n")
+	write(manifest, `{"name":"dep","version":"1.2.3"}`)
+	write("app/packages/skip/package.json", `{"name":"skip"}`)
+	write("app/packages/skip/node_modules/decoy/package.json", `{"name":"decoy","version":"9.9.9"}`)
+	git("add", "-f", ".")
+	git("commit", "-qm", "base")
+
+	write(memberConfig, "virtual-store-dir=store\n")
+	git("add", memberConfig)
+	write(memberConfig, "virtual-store-dir=unselected\n")
+	write(manifest, `{"name":"dep","version":"9.9.9"}`)
+	check := func(result Result, err error) {
+		t.Helper()
+		if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != manifest ||
+			result.Packages[0].Name != "dep" || result.Packages[0].Version != "1.2.3" {
+			t.Fatalf("unexpected snapshot packages: %+v, %v", result.Packages, err)
+		}
+	}
+	ctx := context.Background()
+	check(Staged(ctx, dir))
+	git("commit", "-qm", "select member store")
+	check(Repository(ctx, dir, "HEAD"))
+	check(Changes(ctx, dir, "HEAD^", "HEAD"))
+
+	git("rm", "-f", "--cached", manifest)
+	result, err := Staged(ctx, dir)
+	if err != nil || len(result.Packages) != 0 {
+		t.Fatalf("staged deletion retained package: %+v, %v", result.Packages, err)
+	}
+}

@@ -166,12 +166,18 @@ func TestTarArchiveRejectsUnsafePathsAndBadGzipTrailer(t *testing.T) {
 func TestDistrolessRootFSAndArchives(t *testing.T) {
 	ctx := context.Background()
 	files := map[string]string{
-		"etc/os-release":                              "ID=debian\nVERSION_ID=13\n",
-		"var/lib/dpkg/status.d/libtest:amd64":         "Package: libtest\nVersion: 1.2-3\nArchitecture: amd64\n",
-		"var/lib/dpkg/status.d/libtest:amd64.md5sums": "fixture checksum data\n",
-		"node_modules/@fixture/pkg/package.json":      `{"name":"@fixture/pkg","version":"2.0.1","license":"MIT"}`,
-		"node_modules/unmatched/package.json":         `{"name":"other","version":"1.0.0"}`,
-		"node_modules/@fixture/pkg/data.txt":          "-----BEGIN PRIVATE KEY-----",
+		"etc/os-release":                                                          "ID=debian\nVERSION_ID=13\n",
+		"var/lib/dpkg/status.d/libtest:amd64":                                     "Package: libtest\nVersion: 1.2-3\nArchitecture: amd64\n",
+		"var/lib/dpkg/status.d/libtest:amd64.md5sums":                             "fixture checksum data\n",
+		"node_modules/@fixture/pkg/package.json":                                  `{"name":"@fixture/pkg","version":"2.0.1","license":"MIT"}`,
+		"node_modules/unmatched/package.json":                                     `{"name":"other","version":"1.0.0"}`,
+		"node_modules/@fixture/pkg/data.txt":                                      "-----BEGIN PRIVATE KEY-----",
+		"opt/custom/pnpm-workspace.yaml":                                          "packages: ['packages/*', '!packages/excluded']\n",
+		"opt/custom/packages/member/package.json":                                 `{"name":"member"}`,
+		"opt/custom/packages/member/.npmrc":                                       "virtual-store-dir=deps\n",
+		"opt/custom/packages/member/deps/dep@1.2.3/node_modules/dep/package.json": `{"name":"dep","version":"1.2.3"}`,
+		"opt/custom/packages/excluded/package.json":                               `{"name":"excluded"}`,
+		"opt/custom/packages/excluded/node_modules/decoy/package.json":            `{"name":"decoy","version":"1.0.0"}`,
 	}
 	root := t.TempDir()
 	var tarBytes, zipBytes bytes.Buffer
@@ -206,16 +212,24 @@ func TestDistrolessRootFSAndArchives(t *testing.T) {
 	}
 	check := func(t *testing.T, result Result, err error) {
 		t.Helper()
-		if err != nil || len(result.Packages) != 2 || len(result.Findings) != 0 {
+		if err != nil || len(result.Packages) != 3 || len(result.Findings) != 0 {
 			t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
 		}
 		var p Package
 		for _, pkg := range result.Packages {
 			switch pkg.Ecosystem {
 			case "npm":
-				if pkg.Name != "@fixture/pkg" || pkg.Version != "2.0.1" || pkg.License != "MIT" ||
-					pkg.Source != "node_modules/@fixture/pkg/package.json" {
-					t.Fatalf("unexpected npm inventory: %+v", pkg)
+				switch pkg.Name {
+				case "@fixture/pkg":
+					if pkg.Version != "2.0.1" || pkg.License != "MIT" || pkg.Source != "node_modules/@fixture/pkg/package.json" {
+						t.Fatalf("unexpected npm inventory: %+v", pkg)
+					}
+				case "dep":
+					if pkg.Version != "1.2.3" || pkg.Source != "opt/custom/packages/member/deps/dep@1.2.3/node_modules/dep/package.json" {
+						t.Fatalf("unexpected workspace member inventory: %+v", pkg)
+					}
+				default:
+					t.Fatalf("unexpected npm package: %+v", pkg)
 				}
 			case "deb:debian:13":
 				p = pkg

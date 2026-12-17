@@ -126,6 +126,14 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 				return Result{}, err
 			}
 		}
+		if isNPMTreeMetadata(name) {
+			if err := metadata.npm.store(name, data); err != nil {
+				return Result{}, err
+			}
+			if installedNPMName(name) != "" {
+				continue
+			}
+		}
 		if err := analyzeArchiveMember(ctx, name, name, data, nested, 0, &entries, &remaining, &result); err != nil {
 			return Result{}, err
 		}

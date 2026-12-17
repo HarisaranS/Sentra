@@ -167,7 +167,7 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		}
 		var names []string
 		for _, entry := range entries {
-			if entry.directory {
+			if entry.directory || entry.name == pnpmWorkspaceMarker {
 				names = append(names, entry.name)
 			}
 		}

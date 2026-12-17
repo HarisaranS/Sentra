@@ -222,7 +222,30 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 				result[name] = data
 			}
 		}
-		listNPM := func(name string) ([]string, error) { return list(root + "/" + name) }
+		listNPM := func(name string) ([]string, error) {
+			remote := root + "/" + name
+			names, err := list(remote)
+			if err != nil {
+				return nil, err
+			}
+			for index, base := range names {
+				if base != pnpmWorkspaceMarker {
+					continue
+				}
+				state, err := query("is-file " + remote + "/" + base + " followsymlinks:false")
+				if err != nil {
+					return nil, err
+				}
+				switch state {
+				case "false":
+					names[index] = ""
+				case "true":
+				default:
+					return nil, errors.New("unexpected guestfish workspace marker status")
+				}
+			}
+			return names, nil
+		}
 		readNPM := func(name string) ([]byte, error) {
 			if path.Base(name) == ".npmrc" {
 				return read(root, name, " followsymlinks:false")

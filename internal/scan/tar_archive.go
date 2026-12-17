@@ -139,6 +139,14 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 				return Result{}, err
 			}
 		}
+		if isNPMTreeMetadata(name) {
+			if err := metadata.npm.store(name, data); err != nil {
+				return Result{}, err
+			}
+			if installedNPMName(name) != "" {
+				continue
+			}
+		}
 		if crate {
 			top, member, _ := strings.Cut(name, "/")
 			if member == "Cargo.toml" {

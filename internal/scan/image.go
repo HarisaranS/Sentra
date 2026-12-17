@@ -326,7 +326,8 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 	replaced := make(map[string]bool)
 	seen := make(map[string]bool)
 	var records int
-	var debFragmentBytes int64
+	var debFragmentBytes, npmMetadataBytes int64
+	var npmMetadataEntries int
 	for count := 0; ; count++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -372,8 +373,8 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 			continue
 		}
 		replaced[name] = true
-		npmName := installedNPMName(name)
-		if header.Typeflag != tar.TypeReg || (npmName == "" && excludedPath(name)) {
+		npmMetadata := isNPMTreeMetadata(name)
+		if header.Typeflag != tar.TypeReg || (!npmMetadata && excludedPath(name)) {
 			continue
 		}
 		limit := fileLimit(name)
@@ -397,19 +398,26 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 					return errors.New("image layer Debian status fragments exceed the size limit")
 				}
 			}
+			if npmMetadata {
+				npmMetadataBytes += header.Size
+				npmMetadataEntries++
+				if npmMetadataBytes > maxZIPExpandedBytes || npmMetadataEntries > maxZIPScanEntries {
+					return errors.New("image layer npm metadata exceeds the scan budget")
+				}
+			}
 			data, err := io.ReadAll(archive)
 			if err != nil {
 				return err
 			}
-			if osInventoryPath(name) {
+			if osInventoryPath(name) || npmMetadata {
 				item.data = data
 			}
-			if npmName != "" {
-				item.err = appendInstalledNPM(&item.scan, npmName, name, data)
-			} else if nested {
-				item.err = analyzeArchiveMember(ctx, name, name, data, true, 0, &budget.entries, &budget.expanded, &item.scan)
-			} else {
-				item.err = analyzeFile(ctx, name, data, false, &item.scan)
+			if installedNPMName(name) == "" {
+				if nested {
+					item.err = analyzeArchiveMember(ctx, name, name, data, true, 0, &budget.entries, &budget.expanded, &item.scan)
+				} else {
+					item.err = analyzeFile(ctx, name, data, false, &item.scan)
+				}
 			}
 		}
 		records += recordCount(item.scan)
@@ -441,12 +449,19 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		files[name] = item
 	}
 	records = 0
-	debFragmentBytes = 0
+	debFragmentBytes, npmMetadataBytes, npmMetadataEntries = 0, 0, 0
 	for name, item := range files {
 		records += recordCount(item.scan)
 		if isDebStatusFragment(name) {
 			debFragmentBytes += int64(len(item.data))
 		}
+		if item.data != nil && isNPMTreeMetadata(name) {
+			npmMetadataBytes += int64(len(item.data))
+			npmMetadataEntries++
+		}
+	}
+	if npmMetadataBytes > maxZIPExpandedBytes || npmMetadataEntries > maxZIPScanEntries {
+		return errors.New("image npm metadata exceeds the scan budget")
 	}
 	if debFragmentBytes > maxLockBytes {
 		return errors.New("image Debian status fragments exceed the size limit")
@@ -502,6 +517,17 @@ func imageResult(ctx context.Context, files map[string]imageFile) (Result, error
 		result.SkippedLarge += item.scan.SkippedLarge
 	}
 	if err := addOSInventory(ctx, &result, func(name string) []byte { return files[name].data }, names...); err != nil {
+		return Result{}, err
+	}
+	var npm npmTreeMetadata
+	for _, name := range names {
+		if data := files[name].data; data != nil && isNPMTreeMetadata(name) {
+			if err := npm.store(name, data); err != nil {
+				return Result{}, err
+			}
+		}
+	}
+	if err := npm.addTo(ctx, &result); err != nil {
 		return Result{}, err
 	}
 	return result, nil

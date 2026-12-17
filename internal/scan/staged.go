@@ -35,9 +35,11 @@ func Changes(ctx context.Context, root, from, to string) (Result, error) {
 func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	args := []string{"diff", "--raw", "-z", "--no-relative", "--no-abbrev",
-		"--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=ACMT"}
+		"--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=ACDMT"}
 	args = append(args, revisions...)
-	diff, oversized, err := gitOutput(ctx, root, 32<<20, append(args, "--")...)
+	args = append(args, "--")
+	diff, oversized, err := gitOutput(ctx, root, 32<<20, args...)
+	originalDiff := diff
 	if err != nil {
 		return Result{}, err
 	}
@@ -45,6 +47,7 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 		return Result{}, errors.New("Git diff exceeds the size limit")
 	}
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
+	npmChanged := false
 	for len(diff) > 0 {
 		header, remainder, ok := bytes.Cut(diff, []byte{0})
 		nameBytes, remainder, complete := bytes.Cut(remainder, []byte{0})
@@ -54,7 +57,10 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 			return Result{}, errors.New("invalid Git diff metadata")
 		}
 		name := string(nameBytes)
-		if fields[1] != "100644" && fields[1] != "100755" || excludedPath(name) {
+		if isNPMTreeMetadata(name) {
+			npmChanged = true
+		}
+		if !regularGitMode(fields[1]) || excludedPath(name) {
 			continue
 		}
 		data, oversized, err := gitOutput(ctx, root, treeFileLimit(name), "cat-file", "blob", fields[3])
@@ -62,6 +68,50 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 			return Result{}, fmt.Errorf("changed file %q: %w", name, err)
 		}
 		if err := budget.scanFile(ctx, name, data, oversized, &result); err != nil {
+			return Result{}, err
+		}
+	}
+	if npmChanged {
+		staged := len(revisions) == 1 && revisions[0] == "--cached"
+		listArgs := []string{"ls-files", "--stage", "-z"}
+		if !staged {
+			listArgs = []string{"ls-tree", "-r", "-z", revisions[1]}
+		}
+		tree, oversized, err := gitOutput(ctx, root, 32<<20, listArgs...)
+		if err != nil {
+			return Result{}, err
+		}
+		if oversized {
+			return Result{}, errors.New("Git snapshot exceeds the size limit")
+		}
+		if staged {
+			currentDiff, oversized, err := gitOutput(ctx, root, 32<<20, args...)
+			if err != nil {
+				return Result{}, err
+			}
+			if oversized || !bytes.Equal(currentDiff, originalDiff) {
+				return Result{}, errors.New("Git index changed during the scan")
+			}
+		}
+		var npm npmTreeMetadata
+		err = visitGitSnapshot(tree, staged, func(name, id string) error {
+			if !isNPMTreeMetadata(name) {
+				return nil
+			}
+			data, oversized, err := gitOutput(ctx, root, fileLimit(name), "cat-file", "blob", id)
+			if err != nil {
+				return fmt.Errorf("read Git npm metadata %q: %w", name, err)
+			}
+			if oversized {
+				result.SkippedLarge++
+				return nil
+			}
+			return npm.store(name, data)
+		})
+		if err != nil {
+			return Result{}, err
+		}
+		if err := npm.addTo(ctx, &result); err != nil {
 			return Result{}, err
 		}
 	}
@@ -122,27 +172,65 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 	}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
+	var npm npmTreeMetadata
+	err = visitGitSnapshot(tree, false, func(name, id string) error {
+		npmMetadata := isNPMTreeMetadata(name)
+		if !npmMetadata && excludedPath(name) {
+			return nil
+		}
+		data, oversized, err := gitOutput(ctx, root, treeFileLimit(name), "cat-file", "blob", id)
+		if err != nil {
+			return fmt.Errorf("committed file %q: %w", name, err)
+		}
+		if npmMetadata && !oversized {
+			if err := npm.store(name, data); err != nil {
+				return err
+			}
+			if installedNPMName(name) != "" {
+				return nil
+			}
+		}
+		return budget.scanFile(ctx, name, data, oversized, &result)
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	if err := npm.addTo(ctx, &result); err != nil {
+		return Result{}, err
+	}
+	return result, nil
+}
+
+func regularGitMode(mode string) bool {
+	return mode == "100644" || mode == "100755"
+}
+
+func visitGitSnapshot(tree []byte, index bool, visit func(name, id string) error) error {
 	for len(tree) > 0 {
 		entry, remainder, complete := bytes.Cut(tree, []byte{0})
 		tree = remainder
 		header, filename, found := bytes.Cut(entry, []byte{'\t'})
 		fields := strings.Fields(string(header))
-		if !complete || !found || len(fields) != 3 || !objectID.MatchString(fields[2]) {
-			return Result{}, errors.New("invalid Git tree entry")
+		if !complete || !found || len(filename) == 0 || len(fields) != 3 {
+			return errors.New("invalid Git snapshot entry")
 		}
-		name := string(filename)
-		if fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") || excludedPath(name) {
-			continue
+		kind, id := fields[1], fields[2]
+		if index {
+			if fields[2] != "0" {
+				continue
+			}
+			kind, id = "blob", fields[1]
 		}
-		data, oversized, err := gitOutput(ctx, root, treeFileLimit(name), "cat-file", "blob", fields[2])
-		if err != nil {
-			return Result{}, fmt.Errorf("committed file %q: %w", name, err)
+		if !objectID.MatchString(id) {
+			return errors.New("invalid Git snapshot object ID")
 		}
-		if err := budget.scanFile(ctx, name, data, oversized, &result); err != nil {
-			return Result{}, err
+		if kind == "blob" && regularGitMode(fields[0]) {
+			if err := visit(string(filename), id); err != nil {
+				return err
+			}
 		}
 	}
-	return result, nil
+	return nil
 }
 
 func resolveCommit(ctx context.Context, root, ref string) (string, error) {

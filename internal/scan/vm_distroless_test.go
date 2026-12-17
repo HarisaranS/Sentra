@@ -45,8 +45,30 @@ func TestVMDistrolessInventory(t *testing.T) {
 	if err := os.WriteFile(customManifest, []byte(`{"name":"custom","version":"7.8.9"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "app/.npmrc"), []byte("virtual-store-dir=../vendor/pnpm-store\n"), 0600); err != nil {
+	workspace := filepath.Join(root, "opt/team/releases/app")
+	if err := os.MkdirAll(workspace, 0700); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, pnpmWorkspaceMarker), []byte("packages: ['packages/**', '!**/excluded']\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "opt/team/releases/app/.npmrc"), []byte("virtual-store-dir=../../../../vendor/pnpm-store\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const memberSource = "opt/team/releases/app/packages/group/member/node_modules/member-dep/package.json"
+	for name, body := range map[string]string{
+		"packages/group/member/package.json":                         `{"name":"member"}`,
+		"packages/group/member/node_modules/member-dep/package.json": `{"name":"member-dep","version":"1.0.0"}`,
+		"packages/excluded/package.json":                             `{"name":"excluded"}`,
+		"packages/excluded/node_modules/decoy/package.json":          `{"name":"decoy","version":"1.0.0"}`,
+	} {
+		filename := filepath.Join(workspace, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, fixture := range []struct {
 		name, builder, reader string
@@ -70,7 +92,7 @@ func TestVMDistrolessInventory(t *testing.T) {
 				t.Fatalf("build image: %v: %s", err, output)
 			}
 			result, err := VMDisk(context.Background(), image, "/usr/sbin/debugfs")
-			if err != nil || len(result.Packages) != 4 || result.Packages[3].Source != customSource {
+			if err != nil || len(result.Packages) != 5 || result.Packages[3].Source != memberSource || result.Packages[4].Source != customSource {
 				t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
 			}
 			pkg := result.Packages[0]
@@ -88,8 +110,8 @@ func TestVMDistrolessInventory(t *testing.T) {
 			}
 			result, err = VMDiskWithTools(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",
 				"/usr/bin/guestfish", "/vendor/pnpm-store", "vendor/pnpm-store")
-			if err != nil || len(result.Packages) != 4 || result.Packages[3].Source != customSource ||
-				result.Packages[3].Version != "7.8.9" {
+			if err != nil || len(result.Packages) != 5 || result.Packages[3].Source != memberSource || result.Packages[4].Source != customSource ||
+				result.Packages[4].Version != "7.8.9" {
 				t.Fatalf("unexpected custom pnpm store inventory: %+v, %v", result.Packages, err)
 			}
 		})

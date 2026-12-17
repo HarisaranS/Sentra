@@ -136,7 +136,8 @@ func listVMExtNPMDirectory(ctx context.Context, executable string, file *os.File
 	var names []string
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Split(line, "/")
-		if len(fields) == 8 && strings.HasPrefix(fields[2], "040") {
+		if len(fields) == 8 && (strings.HasPrefix(fields[2], "040") ||
+			(strings.HasPrefix(fields[2], "100") && fields[5] == pnpmWorkspaceMarker)) {
 			names = append(names, fields[5])
 		}
 	}

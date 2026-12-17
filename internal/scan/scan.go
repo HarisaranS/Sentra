@@ -85,7 +85,6 @@ func Infrastructure(ctx context.Context, root string) (Result, error) {
 
 func walkDirectory(ctx context.Context, root string, inventoryOS, configurationOnly bool) (Result, error) {
 	var osMetadata osInventoryMetadata
-	var npmEntries, npmBytes int
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	info, err := os.Stat(root)
@@ -122,10 +121,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			if npmName == "" {
 				return nil
 			}
-			npmEntries++
-			if npmEntries > maxZIPScanEntries {
-				return errors.New("installed npm inventory exceeds the manifest count limit")
-			}
+
 		}
 		if configurationOnly {
 			extension := path.Ext(relative)
@@ -144,16 +140,16 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		if err != nil {
 			return fmt.Errorf("%q: %w", relative, err)
 		}
+		if inventoryOS && !oversized && isNPMTreeMetadata(relative) {
+			if err := osMetadata.npm.store(relative, data); err != nil {
+				return err
+			}
+		}
 		if npmName != "" {
 			if oversized {
 				result.SkippedLarge++
-				return nil
 			}
-			npmBytes += len(data)
-			if npmBytes > maxZIPExpandedBytes {
-				return errors.New("installed npm inventory exceeds the manifest byte limit")
-			}
-			return appendInstalledNPM(&result, npmName, relative, data)
+			return nil
 		}
 		if inventoryOS && osInventoryPath(relative) {
 			if oversized {

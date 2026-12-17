@@ -230,20 +230,29 @@ func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
 	ctx := context.Background()
 	files := make(map[string]imageFile)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
+	const workspace = "workspace/pnpm-workspace.yaml"
+	const installed = "workspace/packages/core/store/dep@3.4.5/node_modules/dep/package.json"
+
 	if err := applyLayer(ctx, layer(map[string][]byte{
 		"app/demo.jar": jar.Bytes(),
-		"app/node_modules/@scope/demo/package.json": []byte(`{"name":"@scope/demo","version":"2.0.1","license":"MIT"}`),
-		"app/node_modules/alias/package.json":       []byte(`{"name":"other","version":"1.0.0"}`),
-		"var/lib/dpkg/status.d/example":             []byte("Package: example\nArchitecture: amd64\nVersion: 1.2-3\n"),
+		"app/node_modules/@scope/demo/package.json":                   []byte(`{"name":"@scope/demo","version":"2.0.1","license":"MIT"}`),
+		"app/node_modules/alias/package.json":                         []byte(`{"name":"other","version":"1.0.0"}`),
+		"var/lib/dpkg/status.d/example":                               []byte("Package: example\nArchitecture: amd64\nVersion: 1.2-3\n"),
+		workspace:                                                     []byte("packages: ['packages/*', '!packages/excluded']\n"),
+		"workspace/packages/core/package.json":                        []byte(`{"name":"core"}`),
+		"workspace/packages/core/.npmrc":                              []byte("virtual-store-dir=store\n"),
+		installed:                                                     []byte(`{"name":"dep","version":"3.4.5"}`),
+		"workspace/packages/excluded/package.json":                    []byte(`{"name":"excluded"}`),
+		"workspace/packages/excluded/node_modules/decoy/package.json": []byte(`{"name":"decoy","version":"1.0.0"}`),
 	}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err := imageResult(ctx, files)
-	if err != nil || len(result.Packages) != 3 || result.Packages[1].Name != "@scope/demo" || result.Packages[1].Version != "2.0.1" || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
+	if err != nil || len(result.Packages) != 4 || result.Packages[3].Source != installed || result.Packages[2].Name != "@scope/demo" || result.Packages[2].Version != "2.0.1" || result.Packages[0].Source != "app/demo.jar!/META-INF/maven/example/demo/pom.properties" ||
 		len(result.Licenses) != 1 || result.Licenses[0].Expression != "MIT" {
 		t.Fatalf("unexpected image inventory: %+v, %v", result, err)
 	}
-	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil, "var/lib/dpkg/status.d/.wh.example": nil, "app/.wh.node_modules": nil}), files, &budget); err != nil {
+	if err := applyLayer(ctx, layer(map[string][]byte{"app/.wh.demo.jar": nil, "var/lib/dpkg/status.d/.wh.example": nil, "app/.wh.node_modules": nil, "workspace/packages/core/.wh.store": nil}), files, &budget); err != nil {
 		t.Fatal(err)
 	}
 	result, err = imageResult(ctx, files)
