@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -29,16 +30,21 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 	if diagnostics.HasErrors() {
 		return fmt.Errorf("%q: invalid Terraform resource declaration at line %d", filename, diagnosticLine(diagnostics))
 	}
-	listeners := make(map[string]json.RawMessage)
+	listeners := result.terraformRedirects
+	if listeners == nil {
+		listeners = &terraformRedirectIndex{}
+	}
 	for _, block := range resources.Blocks {
 		kind := block.Labels[0]
 		if kind != "aws_lb_listener" && kind != "aws_alb_listener" {
 			continue
 		}
-		fields, _, _ := block.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "protocol"}, {Name: "for_each"}, {Name: "count"}}})
-		if fields != nil && fields.Attributes["for_each"] == nil && fields.Attributes["count"] == nil {
-			listeners[kind+"."+block.Labels[1]] = terraformAttributeRaw(raw, fields.Attributes["protocol"])
+		fields, _, diagnostics := block.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: "protocol"}, {Name: "for_each"}, {Name: "count"}}})
+		var protocol json.RawMessage
+		if !diagnostics.HasErrors() && fields != nil && fields.Attributes["for_each"] == nil && fields.Attributes["count"] == nil {
+			protocol = terraformAttributeRaw(raw, fields.Attributes["protocol"])
 		}
+		listeners.add(path.Dir(filename)+"/"+kind+"."+block.Labels[1], protocol)
 	}
 	for _, block := range resources.Blocks {
 		kind, name := block.Labels[0], block.Labels[1]
@@ -117,32 +123,13 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		if !dynamicAction {
-			field, protocol := "default_action", properties["protocol"]
-			conditional := kind == "aws_lb_listener_rule" || kind == "aws_alb_listener_rule"
-			if conditional {
-				field, protocol = "action", nil
-				if attribute := content.Attributes["listener_arn"]; attribute != nil {
-					if strings.HasSuffix(filename, ".tf.json") {
-						var expression string
-						if json.Unmarshal(terraformAttributeRaw(raw, attribute), &expression) == nil {
-							if reference, ok := strings.CutPrefix(expression, "${"); ok {
-								if listener, ok := strings.CutSuffix(reference, ".arn}"); ok {
-									protocol = listeners[listener]
-								}
-							}
-						}
-					}
-					traversal, diagnostics := hcl.AbsTraversalForExpr(attribute.Expr)
-					if !diagnostics.HasErrors() && len(traversal) == 3 {
-						name, nameOK := traversal[1].(hcl.TraverseAttr)
-						arn, arnOK := traversal[2].(hcl.TraverseAttr)
-						if nameOK && arnOK && arn.Name == "arn" {
-							protocol = listeners[traversal.RootName()+"."+name.Name]
-						}
+			if kind == "aws_lb_listener_rule" || kind == "aws_alb_listener_rule" {
+				if reference := terraformListenerReference(filename, raw, content.Attributes["listener_arn"]); reference != "" && len(actions) > 0 {
+					if err := listeners.addRule(filename, pointer+"/action", path.Dir(filename)+"/"+reference, actions); err != nil {
+						return err
 					}
 				}
-			}
-			if err := checkALBRedirect(result, "terraform", filename, pointer+"/"+field, 0, protocol, actions, conditional); err != nil {
+			} else if err := checkALBRedirect(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"], actions, false); err != nil {
 				return err
 			}
 		}
@@ -200,7 +187,37 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			return err
 		}
 	}
+	if result.terraformRedirects == nil {
+		return listeners.finish(result)
+	}
 	return nil
+}
+
+func terraformListenerReference(filename string, raw []byte, attribute *hcl.Attribute) string {
+	if attribute == nil {
+		return ""
+	}
+	if strings.HasSuffix(filename, ".tf.json") {
+		var expression string
+		if json.Unmarshal(terraformAttributeRaw(raw, attribute), &expression) == nil {
+			if reference, ok := strings.CutPrefix(expression, "${"); ok {
+				if listener, ok := strings.CutSuffix(reference, ".arn}"); ok {
+					return listener
+				}
+			}
+		}
+		return ""
+	}
+	traversal, diagnostics := hcl.AbsTraversalForExpr(attribute.Expr)
+	if diagnostics.HasErrors() || len(traversal) != 3 {
+		return ""
+	}
+	name, nameOK := traversal[1].(hcl.TraverseAttr)
+	arn, arnOK := traversal[2].(hcl.TraverseAttr)
+	if !nameOK || !arnOK || arn.Name != "arn" {
+		return ""
+	}
+	return traversal.RootName() + "." + name.Name
 }
 
 func terraformAttributeRaw(raw []byte, attribute *hcl.Attribute) json.RawMessage {

@@ -44,6 +44,7 @@ type Finding struct {
 }
 
 type Result struct {
+	terraformRedirects        *terraformRedirectIndex
 	sbomVEX                   *sbomVEXScope
 	imageVEXRepository        string
 	NuGetCacheRoots           []string                  `json:"nuget_cache_roots,omitempty"`
@@ -94,6 +95,7 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 	installedNuGet := make(map[string]Package)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
+	result.terraformRedirects = &terraformRedirectIndex{}
 	info, err := os.Stat(root)
 	if err != nil {
 		return Result{}, err
@@ -218,6 +220,10 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 	if err != nil {
 		return Result{}, err
 	}
+	if err := result.terraformRedirects.finish(&result); err != nil {
+		return Result{}, err
+	}
+	result.terraformRedirects = nil
 	if configurationOnly {
 		return result, nil
 	}

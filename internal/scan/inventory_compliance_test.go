@@ -697,3 +697,57 @@ resource "aws_lb_listener" "http" {
 		})
 	}
 }
+
+func TestELBRedirectAcrossTerraformModuleFiles(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		root := t.TempDir()
+		for name, body := range map[string]string{
+			"a-rule.tf.json": `{"resource":{"aws_lb_listener_rule":{"forward":{"listener_arn":"${aws_lb_listener.http.arn}","action":[{"type":"forward"}]}}}}`,
+			"z-listener.tf":  `resource "aws_lb_listener" "http" { protocol = "HTTP" }`,
+			"child/rule.tf": `resource "aws_lb_listener_rule" "forward" {
+				listener_arn = aws_lb_listener.http.arn
+				action { type = "forward" }
+			}`,
+		} {
+			file := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if conflict {
+			if err := os.WriteFile(filepath.Join(root, "duplicate.tf"), []byte(`resource "aws_lb_listener" "http" { protocol = "HTTPS" }`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, scan := range []func(context.Context, string) (Result, error){Infrastructure, Directory, RootFS} {
+			result, err := scan(context.Background(), root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if conflict {
+				if len(result.Misconfigurations) != 0 {
+					t.Fatalf("duplicate listener supplied scope: %+v", result.Misconfigurations)
+				}
+			} else if len(result.Misconfigurations) != 1 || result.Misconfigurations[0].Path != "a-rule.tf.json" {
+				t.Fatalf("incorrect cross-file resolution: %+v", result.Misconfigurations)
+			}
+		}
+	}
+}
+
+func TestELBRedirectAcrossTerraformPlanModules(t *testing.T) {
+	const plan = `{"format_version":"1.2","planned_values":{"root_module":{"child_modules":[
+		{"resources":[{"mode":"managed","type":"aws_lb_listener_rule","values":{"listener_arn":"fixture","action":[{"type":"forward"}]}}]},
+		{"resources":[{"mode":"managed","type":"aws_lb_listener","values":{"arn":"fixture","protocol":"HTTP","default_action":[{"type":"redirect","redirect":[{"protocol":"HTTPS"}]}]}}]}
+	]}}}`
+	var result Result
+	if err := analyzeIaC("plan.json", []byte(plan), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Misconfigurations) != 1 || result.Misconfigurations[0].Pointer != "/planned_values/root_module/child_modules/0/resources/0/values/action" {
+		t.Fatalf("incorrect cross-module ARN resolution: %+v", result.Misconfigurations)
+	}
+}

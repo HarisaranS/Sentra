@@ -171,18 +171,28 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 		pointer string
 	}
 	pending := []entry{{plan.Planned.Root, "/planned_values/root_module"}}
-	for len(pending) > 0 {
-		current := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		listeners := make(map[string]json.RawMessage)
-		for _, resource := range current.module.Resources {
+	listeners := terraformRedirectIndex{}
+	for modules := []*terraformModule{plan.Planned.Root}; len(modules) > 0; {
+		module := modules[len(modules)-1]
+		modules = modules[:len(modules)-1]
+		for index := range module.Children {
+			modules = append(modules, &module.Children[index])
+		}
+		for _, resource := range module.Resources {
 			if resource.Mode == "managed" && (resource.Type == "aws_lb_listener" || resource.Type == "aws_alb_listener") {
 				var arn string
 				if json.Unmarshal(resource.Values["arn"], &arn) == nil && arn != "" {
-					listeners[arn] = resource.Values["protocol"]
+					listeners.add(arn, resource.Values["protocol"])
 				}
 			}
 		}
+	}
+	if listeners.overflow {
+		return errors.New("Terraform listeners exceed the scan record limit")
+	}
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
 		for index, resource := range current.module.Resources {
 			if resource.Mode != "managed" {
 				continue
@@ -194,7 +204,7 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 			if resource.Type == "aws_lb_listener_rule" || resource.Type == "aws_alb_listener_rule" {
 				var arn string
 				if json.Unmarshal(resource.Values["listener_arn"], &arn) == nil {
-					if err := checkALBRedirect(result, "terraform", filename, pointer+"/action", 0, listeners[arn],
+					if err := checkALBRedirect(result, "terraform", filename, pointer+"/action", 0, listeners.protocols[arn],
 						terraformELBActions(resource.Values["action"]), true); err != nil {
 						return err
 					}

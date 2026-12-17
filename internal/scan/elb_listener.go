@@ -3,6 +3,7 @@ package scan
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -59,4 +60,59 @@ func appendELBListenerFinding(result *Result, source, id, filename, pointer stri
 		Rule: source + "-" + id, Path: filename, Pointer: pointer, Document: document, Severity: "medium", Message: message,
 	})
 	return nil
+}
+
+type terraformRedirectIndex struct {
+	protocols map[string]json.RawMessage
+	rules     []terraformRedirectRule
+	overflow  bool
+}
+
+type terraformRedirectRule struct {
+	filename, pointer, listener string
+	actions                     []elbListenerAction
+}
+
+func (index *terraformRedirectIndex) add(key string, protocol json.RawMessage) {
+	if index.protocols == nil {
+		index.protocols = make(map[string]json.RawMessage)
+	}
+	if _, duplicate := index.protocols[key]; duplicate {
+		index.protocols[key] = nil
+	} else if len(index.protocols) >= maxResultRecords {
+		index.overflow = true
+	} else {
+		index.protocols[key] = retainListenerLiteral(protocol)
+	}
+}
+
+func (index *terraformRedirectIndex) addRule(filename, pointer, listener string, actions []elbListenerAction) error {
+	if len(index.rules) >= maxResultRecords {
+		return errors.New("Terraform listener rules exceed the scan record limit")
+	}
+	for i := range actions {
+		actions[i].Type = retainListenerLiteral(actions[i].Type)
+		actions[i].RedirectProtocol = retainListenerLiteral(actions[i].RedirectProtocol)
+	}
+	index.rules = append(index.rules, terraformRedirectRule{filename, pointer, listener, actions})
+	return nil
+}
+
+func (index *terraformRedirectIndex) finish(result *Result) error {
+	if index.overflow {
+		return errors.New("Terraform listeners exceed the scan record limit")
+	}
+	for _, rule := range index.rules {
+		if err := checkALBRedirect(result, "terraform", rule.filename, rule.pointer, 0, index.protocols[rule.listener], rule.actions, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func retainListenerLiteral(value json.RawMessage) json.RawMessage {
+	if len(value) > 128 {
+		return nil
+	}
+	return slices.Clone(value)
 }
