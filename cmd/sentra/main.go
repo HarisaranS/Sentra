@@ -259,6 +259,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	var result scan.Result
+	gitSBOM := *format == "cyclonedx" || *format == "spdx" || *vexFile != ""
 	switch args[0] {
 	case "repo":
 		result, err = scan.Repository(ctx, root, ref)
@@ -285,9 +286,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "sbom":
 		result, err = scan.SBOM(root)
 	case "changes":
-		result, err = scan.Changes(ctx, root, from, to)
+		if gitSBOM {
+			result, err = scan.ChangesWithSBOM(ctx, root, from, to)
+		} else {
+			result, err = scan.Changes(ctx, root, from, to)
+		}
 	case "staged":
-		result, err = scan.Staged(ctx, root)
+		if gitSBOM {
+			result, err = scan.StagedWithSBOM(ctx, root)
+		} else {
+			result, err = scan.Staged(ctx, root)
+		}
 	case "rootfs":
 		result, err = scan.RootFS(ctx, root)
 	default:

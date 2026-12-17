@@ -18,11 +18,25 @@ var objectID = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // Staged analyzes the immutable blob IDs captured by one staged diff.
 func Staged(ctx context.Context, root string) (Result, error) {
-	return scanGitDiff(ctx, root, "--cached")
+	return scanGitDiff(ctx, root, false, "--cached")
+}
+
+// StagedWithSBOM adds dependency context from the captured staging index.
+func StagedWithSBOM(ctx context.Context, root string) (Result, error) {
+	return scanGitDiff(ctx, root, true, "--cached")
 }
 
 // Changes analyzes regular files changed between two immutable commits.
 func Changes(ctx context.Context, root, from, to string) (Result, error) {
+	return scanGitChanges(ctx, root, from, to, false)
+}
+
+// ChangesWithSBOM adds dependency context from the selected target commit.
+func ChangesWithSBOM(ctx context.Context, root, from, to string) (Result, error) {
+	return scanGitChanges(ctx, root, from, to, true)
+}
+
+func scanGitChanges(ctx context.Context, root, from, to string, includeSBOM bool) (Result, error) {
 	left, err := resolveCommit(ctx, root, from)
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve base commit: %w", err)
@@ -31,10 +45,10 @@ func Changes(ctx context.Context, root, from, to string) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("resolve target commit: %w", err)
 	}
-	return scanGitDiff(ctx, root, left, right)
+	return scanGitDiff(ctx, root, includeSBOM, left, right)
 }
 
-func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result, error) {
+func scanGitDiff(ctx context.Context, root string, includeSBOM bool, revisions ...string) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	args := []string{"diff", "--raw", "-z", "--no-relative", "--no-abbrev",
 		"--no-ext-diff", "--no-textconv", "--no-renames", "--diff-filter=ACDMT"}
@@ -72,11 +86,11 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 			return Result{}, err
 		}
 	}
-	if npmChanged || nugetChanged {
+	if npmChanged || nugetChanged || includeSBOM && len(originalDiff) > 0 {
 		staged := len(revisions) == 1 && revisions[0] == "--cached"
-		listArgs := []string{"ls-files", "--stage", "-z"}
+		listArgs := []string{"ls-files", "--full-name", "--stage", "-z", "--", ":/"}
 		if !staged {
-			listArgs = []string{"ls-tree", "-r", "-z", revisions[1]}
+			listArgs = []string{"ls-tree", "--full-tree", "-r", "-z", revisions[1]}
 		}
 		tree, oversized, err := gitOutput(ctx, root, 32<<20, listArgs...)
 		if err != nil {
@@ -94,28 +108,37 @@ func scanGitDiff(ctx context.Context, root string, revisions ...string) (Result,
 				return Result{}, errors.New("Git index changed during the scan")
 			}
 		}
-		var metadata osInventoryMetadata
-		err = visitGitSnapshot(tree, staged, func(name, id string) error {
-			npm := npmChanged && isNPMTreeMetadata(name)
-			nuget := nugetChanged && isGitNuGetMetadata(name)
-			if !npm && !nuget {
-				return nil
-			}
-			data, oversized, err := gitOutput(ctx, root, fileLimit(name), "cat-file", "blob", id)
+		if npmChanged || nugetChanged {
+			var metadata osInventoryMetadata
+			err = visitGitSnapshot(tree, staged, func(name, id string) error {
+				npm := npmChanged && isNPMTreeMetadata(name)
+				nuget := nugetChanged && isGitNuGetMetadata(name)
+				if !npm && !nuget {
+					return nil
+				}
+				data, oversized, err := gitOutput(ctx, root, fileLimit(name), "cat-file", "blob", id)
+				if err != nil {
+					return fmt.Errorf("read Git package metadata %q: %w", name, err)
+				}
+				if oversized {
+					result.SkippedLarge++
+					return nil
+				}
+				return storeGitPackageMetadata(&metadata, name, data, npm, nuget)
+			})
 			if err != nil {
-				return fmt.Errorf("read Git package metadata %q: %w", name, err)
+				return Result{}, err
 			}
-			if oversized {
-				result.SkippedLarge++
-				return nil
+			if err := addGitPackageMetadata(ctx, &result, &metadata); err != nil {
+				return Result{}, err
 			}
-			return storeGitPackageMetadata(&metadata, name, data, npm, nuget)
-		})
-		if err != nil {
-			return Result{}, err
 		}
-		if err := addGitPackageMetadata(ctx, &result, &metadata); err != nil {
-			return Result{}, err
+		if includeSBOM {
+			graph, err := gitSnapshotSBOM(ctx, root, tree, staged)
+			if err != nil {
+				return Result{}, err
+			}
+			result.sbomVEX = graph
 		}
 	}
 	return result, nil
@@ -173,14 +196,37 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 	if oversized {
 		return Result{}, errors.New("Git tree exceeds the size limit")
 	}
+	return scanGitSnapshot(ctx, root, tree, false, false)
+}
+
+func gitSnapshotSBOM(ctx context.Context, root string, tree []byte, staged bool) (*sbomVEXScope, error) {
+	var hasRootLock bool
+	if err := visitGitSnapshot(tree, staged, func(name, _ string) error {
+		hasRootLock = hasRootLock || name == "package-lock.json" || name == "npm-shrinkwrap.json"
+		return nil
+	}); err != nil || !hasRootLock {
+		return nil, err
+	}
+	snapshot, err := scanGitSnapshot(ctx, root, tree, staged, true)
+	if err != nil {
+		return nil, fmt.Errorf("build Git snapshot SBOM: %w", err)
+	}
+	return snapshot.sbomVEX, nil
+}
+
+func scanGitSnapshot(ctx context.Context, root string, tree []byte, staged, packagesOnly bool) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	var metadata osInventoryMetadata
 	var npmGraph npmSBOMInput
-	err = visitGitSnapshot(tree, false, func(name, id string) error {
+	err := visitGitSnapshot(tree, staged, func(name, id string) error {
 		npmMetadata := isNPMTreeMetadata(name)
 		nugetMetadata := isGitNuGetMetadata(name)
 		if !npmMetadata && excludedPath(name) {
+			return nil
+		}
+		if packagesOnly && !npmMetadata && !nugetMetadata && !isNPMLock(name) && !additionalLockfile(name) &&
+			!isGoVendor(name) && !isPythonMetadata(name) && !isNestedPackageArchive(name) {
 			return nil
 		}
 		data, oversized, err := gitOutput(ctx, root, treeFileLimit(name), "cat-file", "blob", id)

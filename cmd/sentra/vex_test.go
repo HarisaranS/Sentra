@@ -533,3 +533,117 @@ func TestOpenVEXWorkspaceRepositoryUsesCommittedLock(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenVEXGitDiffWorkspaceRoundTrip(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	root, files := t.TempDir(), t.TempDir()
+	const lock = `{"lockfileVersion":3,"packages":{
+		"":{"name":"workspace-root","version":"2.0.0","workspaces":["packages/*"]},
+		"node_modules/member":{"resolved":"packages/member","link":true},
+		"packages/member":{"name":"member","version":"1.0.0","dependencies":{"demo":"1.0.0","other":"1.0.0"}},
+		"node_modules/demo":{"version":"1.0.0"},
+		"node_modules/other":{"version":"1.0.0"}
+	}}`
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	commit := func(message string) {
+		t.Helper()
+		git("-c", "user.name=Sentra", "-c", "user.email=sentra@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", message)
+	}
+	testFile(t, root, "package-lock.json", []byte(lock))
+	other := filepath.Join(root, "other")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	testFile(t, other, "package-lock.json", []byte(`{"lockfileVersion":3,"packages":{"node_modules/other":{"version":"1.0.0"}}}`))
+	testFile(t, root, "requirements.txt", []byte("python-demo==0.9.0\n"))
+	git("init", "-q")
+	git("add", ".")
+	commit("base")
+	testFile(t, root, "requirements.txt", []byte("python-demo==1.0.0\n"))
+	git("add", "requirements.txt")
+
+	db := testFile(t, files, "db.json", []byte(`{"schema_version":1,"advisories":[
+		{"id":"VEX-SCOPED","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"VEX-OUTSIDE","ecosystem":"npm","package":"other","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"MIXED","ecosystem":"pypi","package":"python-demo","affected_versions":["1.0.0"],"severity":"high"}]}`))
+	vex := testFile(t, files, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/git-delta","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"VEX-SCOPED","aliases":["VEX-OUTSIDE","MIXED"]},"status":"fixed","products":[
+			{"@id":"pkg:npm/workspace-root@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"},{"@id":"pkg:npm/other@1.0.0"},{"@id":"pkg:pypi/python-demo@1.0.0"}]}]}]}`))
+	wrong := strings.ReplaceAll(lock, "workspace-root", "wrong-worktree-parent")
+	testFile(t, root, "package-lock.json", []byte(wrong))
+	scanCLI := func(t *testing.T, target, format string, args []string) []byte {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		flags := append([]string{target, "--format", format, "--db", db, "--vex", vex, "--fail-on-vulnerability"}, args...)
+		if code := run(context.Background(), flags, &stdout, &stderr); code != 1 {
+			t.Fatalf("%s %s exited %d, want 1: %s", target, format, code, &stderr)
+		}
+		return stdout.Bytes()
+	}
+	check := func(t *testing.T, mode string, flags []string) {
+		t.Helper()
+		var result scan.Result
+		data := scanCLI(t, mode, "json", flags)
+		if err := json.Unmarshal(data, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 1 || (*result.Vulnerabilities)[0].ID != "MIXED" {
+			t.Fatalf("unchanged package findings leaked into the delta: %s", data)
+		}
+		for _, format := range []string{"cyclonedx", "spdx"} {
+			bom := testFile(t, files, mode+"-"+format+".json", scanCLI(t, mode, format, flags))
+			exported, err := scan.SBOM(bom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph := exported.SBOMGraph()
+			if graph == nil || graph.Subject.Package.Name != "workspace-root" {
+				t.Fatalf("graph was not read from the target snapshot: %+v", graph)
+			}
+			data = scanCLI(t, "sbom", "json", []string{bom})
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 3 {
+				t.Fatalf("snapshot inventory lost on SBOM round trip: %s", data)
+			}
+			for _, item := range *result.Vulnerabilities {
+				if (item.VEX != nil) != (item.ID == "VEX-SCOPED") {
+					t.Fatalf("unexpected round-trip scope: %+v", item)
+				}
+			}
+		}
+	}
+	t.Run("staged", func(t *testing.T) { check(t, "staged", []string{other}) })
+	commit("target")
+	// The newer commit has a different parent. The requested target must win.
+	git("add", "package-lock.json")
+	commit("later")
+	t.Run("changes", func(t *testing.T) { check(t, "changes", []string{"--from", "HEAD~2", "--to", "HEAD^", other}) })
+	t.Run("staged lockfile uses full snapshot scope", func(t *testing.T) {
+		testFile(t, root, "package-lock.json", []byte(lock))
+		git("add", "package-lock.json")
+		data := scanCLI(t, "staged", "json", []string{root})
+		var result scan.Result
+		if err := json.Unmarshal(data, &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 2 {
+			t.Fatalf("expected findings only from the staged lock: %s", data)
+		}
+		for _, item := range *result.Vulnerabilities {
+			if (item.VEX != nil) != (item.ID == "VEX-SCOPED") {
+				t.Fatalf("assessment crossed the snapshot's product boundary: %+v", item)
+			}
+		}
+	})
+}
