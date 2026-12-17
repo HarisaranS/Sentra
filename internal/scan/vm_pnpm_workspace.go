@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
 
-var vmWorkspaceGlob = regexp.MustCompile(`^[A-Za-z0-9._@+*?\[\]-]+$`)
+var vmWorkspaceGlob = regexp.MustCompile(`^[A-Za-z0-9._@+*?^\[\]-]+$`)
 
 type vmWorkspacePattern struct {
 	parts   []string
@@ -29,30 +31,165 @@ func readVMWorkspacePatterns(raw []byte) ([]vmWorkspacePattern, error) {
 	if len(workspace.Packages) > 128 {
 		return nil, errors.New("pnpm workspace exceeds the package pattern limit")
 	}
+	const maxExpandedPatterns = 256
 	var patterns []vmWorkspacePattern
 	for _, glob := range workspace.Packages {
 		glob, exclude := strings.CutPrefix(glob, "!")
-		glob = path.Clean(glob)
-		parts := strings.Split(glob, "/")
-		if len(parts) > 12 || len(glob) > 1024 || glob == "." {
+		if len(glob) > 1024 {
 			continue
 		}
-		valid := true
-		for _, part := range parts {
-			if !vmWorkspaceGlob.MatchString(part) || part == ".." || part == "node_modules" {
-				valid = false
-				break
-			}
-			if _, err := path.Match(part, ""); err != nil {
-				valid = false
-				break
-			}
+		expanded, err := expandWorkspaceBraces(glob, maxExpandedPatterns-len(patterns))
+		if err != nil {
+			return nil, err
 		}
-		if valid {
-			patterns = append(patterns, vmWorkspacePattern{parts, exclude})
+		for _, candidate := range expanded {
+			candidate = path.Clean(candidate)
+			parts := strings.Split(candidate, "/")
+			if len(parts) > 12 || candidate == "." {
+				continue
+			}
+			valid := true
+			for index, part := range parts {
+				part = strings.ReplaceAll(part, "[!", "[^")
+				if !vmWorkspaceGlob.MatchString(part) || part == ".." || part == "node_modules" {
+					valid = false
+					break
+				}
+				if _, err := path.Match(part, ""); err != nil {
+					valid = false
+					break
+				}
+				parts[index] = part
+			}
+			if valid {
+				patterns = append(patterns, vmWorkspacePattern{parts, exclude})
+			}
 		}
 	}
 	return patterns, nil
+}
+
+// expandWorkspaceBraces expands comma-separated alternatives before splitting
+// path components, since an alternative can itself contain a slash.
+func expandWorkspaceBraces(glob string, limit int) ([]string, error) {
+	pending := []string{glob}
+	var expanded []string
+	for len(pending) != 0 {
+		if len(pending)+len(expanded) > limit {
+			return nil, errors.New("pnpm workspace exceeds the expanded package pattern limit")
+		}
+		item := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		start, end, alternatives := workspaceBraceGroup(item)
+		if len(alternatives) == 1 {
+			var err error
+			alternatives, err = expandWorkspaceBraceRange(alternatives[0], limit-len(pending)-len(expanded))
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(alternatives) == 0 {
+			expanded = append(expanded, item)
+			continue
+		}
+		for _, alternative := range alternatives {
+			pending = append(pending, item[:start]+alternative+item[end+1:])
+		}
+	}
+	return expanded, nil
+}
+
+func workspaceBraceGroup(glob string) (int, int, []string) {
+	start, part, depth := 0, 0, 0
+	inClass := false
+	var alternatives []string
+	for index, ch := range glob {
+		if inClass {
+			if ch == ']' {
+				inClass = false
+			}
+			continue
+		}
+		switch ch {
+		case '[':
+			inClass = true
+		case '{':
+			if depth == 0 {
+				start, part = index, index+1
+			}
+			depth++
+		case ',':
+			if depth == 1 {
+				alternatives = append(alternatives, glob[part:index])
+				part = index + 1
+			}
+		case '}':
+			if depth == 0 {
+				continue
+			}
+			depth--
+			if depth == 0 && (len(alternatives) != 0 || strings.Contains(glob[part:index], "..")) {
+				return start, index, append(alternatives, glob[part:index])
+			}
+		}
+	}
+	return 0, 0, nil
+}
+
+func expandWorkspaceBraceRange(spec string, limit int) ([]string, error) {
+	parts := strings.Split(spec, "..")
+	if len(parts) != 2 && len(parts) != 3 {
+		return nil, nil
+	}
+	first, firstErr := strconv.Atoi(parts[0])
+	last, lastErr := strconv.Atoi(parts[1])
+	alpha := firstErr != nil || lastErr != nil
+	if alpha {
+		letter := func(s string) bool {
+			return len(s) == 1 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))
+		}
+		if !letter(parts[0]) || !letter(parts[1]) || (parts[0][0] >= 'a') != (parts[1][0] >= 'a') {
+			return nil, nil
+		}
+		first, last = int(parts[0][0]), int(parts[1][0])
+	}
+	// The endpoint bound keeps arithmetic independent of native integer width.
+	if first < -1_000_000 || first > 1_000_000 || last < -1_000_000 || last > 1_000_000 {
+		return nil, nil
+	}
+	step := 1
+	if len(parts) == 3 {
+		value, err := strconv.Atoi(parts[2])
+		if err != nil || value == 0 || value < -1_000_000 || value > 1_000_000 {
+			return nil, nil
+		}
+		step = max(value, -value)
+	}
+	count := max(last-first, first-last)/step + 1
+	if count > limit {
+		return nil, errors.New("pnpm workspace exceeds the expanded package pattern limit")
+	}
+	if last < first {
+		step = -step
+	}
+	width := 0
+	for _, endpoint := range parts[:2] {
+		if digits := strings.TrimPrefix(endpoint, "-"); len(digits) > 1 && digits[0] == '0' {
+			width = max(len(parts[0]), len(parts[1]))
+		}
+	}
+	values := make([]string, 0, count)
+	for index := 0; index < count; index++ {
+		value := first + index*step
+		if alpha {
+			values = append(values, string(rune(value)))
+		} else if width > 0 {
+			values = append(values, fmt.Sprintf("%0*d", width, value))
+		} else {
+			values = append(values, strconv.Itoa(value))
+		}
+	}
+	return values, nil
 }
 
 // vmWorkspaceMatches applies component globbing with recursive ** and reports
