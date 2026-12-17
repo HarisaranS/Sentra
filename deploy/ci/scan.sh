@@ -40,6 +40,9 @@ fi
 if [ -n "${SENTRA_DB_MAX_AGE:-}" ]; then
     set -- "$@" --db-max-age "$SENTRA_DB_MAX_AGE"
 fi
+if [ -n "${SENTRA_VEX:-}" ]; then
+    set -- "$@" --vex "$SENTRA_VEX"
+fi
 if [ -n "${SENTRA_SECRET_RULES:-}" ]; then
     set -- "$@" --secret-rules "$SENTRA_SECRET_RULES"
 fi

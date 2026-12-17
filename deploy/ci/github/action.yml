@@ -22,6 +22,9 @@ inputs:
   db-max-age:
     description: Maximum age of the snapshot as a Go duration
     default: ''
+  vex:
+    description: Trusted local OpenVEX document (requires db)
+    default: ''
   secret-rules:
     description: JSON custom secret rule file
     default: ''
@@ -40,6 +43,7 @@ runs:
         SENTRA_DB: ${{ inputs.db }}
         SENTRA_DB_TRUST: ${{ inputs['db-trust'] }}
         SENTRA_DB_MAX_AGE: ${{ inputs['db-max-age'] }}
+        SENTRA_VEX: ${{ inputs.vex }}
         SENTRA_SECRET_RULES: ${{ inputs['secret-rules'] }}
         SENTRA_BLOCK_FINDINGS: ${{ inputs['block-findings'] }}
       run: sh "$GITHUB_ACTION_PATH/../scan.sh"

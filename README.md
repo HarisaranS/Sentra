@@ -764,6 +764,8 @@ SENTRA_BINARY=./sentra SENTRA_TARGET=./project SENTRA_REPORT=sentra-report.json 
   sh deploy/ci/scan.sh
 ```
 
+Set the GitHub Action’s `vex` input or the GitLab job’s `SENTRA_VEX` variable to apply a trusted OpenVEX document. Supply a local advisory snapshot through `db` or `SENTRA_DB` as well.
+
 The runner writes a JSON report for both clean scans and policy violations. Findings fail CI by default. Set `SENTRA_BLOCK_FINDINGS=false` to collect the report without a findings gate.
 
 ## Scan from VS Code
