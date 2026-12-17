@@ -182,6 +182,11 @@ func TestOpenVEXSBOMSubcomponents(t *testing.T) {
 	const parent = `"metadata":{"component":{"bom-ref":"app","purl":"pkg:npm/app@2.0.0"}},`
 	const packages = `"components":[{"bom-ref":"demo","purl":"pkg:npm/demo@1.0.0"},{"bom-ref":"wrapper","purl":"pkg:npm/wrapper@1.0.0"}],`
 	const direct = `"dependencies":[{"ref":"app","dependsOn":["demo"]}]`
+	const xmlHeader = `<bom xmlns="http://cyclonedx.org/schema/bom/1.6" xmlns:other="https://example.test/other">`
+	const xmlParent = `<metadata><component bom-ref="app"><purl>pkg:npm/app@2.0.0</purl></component></metadata>`
+	const xmlComponents = `<components><component bom-ref="demo"><purl>pkg:npm/demo@1.0.0</purl></component></components>`
+	const xmlDirect = `<dependencies><dependency ref="app"><dependency ref="demo"/></dependency></dependencies>`
+
 	for _, tc := range []struct {
 		name, body string
 		applied    bool
@@ -198,9 +203,20 @@ func TestOpenVEXSBOMSubcomponents(t *testing.T) {
 		{"all duplicate identities in scope", parent + strings.Replace(packages, "pkg:npm/wrapper@", "pkg:npm/demo@", 1) + strings.Replace(direct, `["demo"]`, `["demo","wrapper"]`, 1), true},
 		{"duplicate dependency declarations", parent + packages + `"dependencies":[{"ref":"app","dependsOn":["demo"]},{"ref":"app","dependsOn":[]}]`, false},
 		{"duplicate metadata key", parent + parent + packages + direct, false},
+		{"metadata nested inventory", strings.Replace(parent, `"purl":`, `"components":[{"bom-ref":"demo","purl":"pkg:npm/demo@1.0.0"}],"purl":`, 1) + direct, true},
+		{"xml direct", xmlHeader + xmlParent + xmlComponents + xmlDirect + "</bom>", true},
+		{"xml nested inventory", xmlHeader + strings.Replace(xmlParent, "</component></metadata>", xmlComponents+"</component></metadata>", 1) + xmlDirect + "</bom>", true},
+		{"xml unknown ref", xmlHeader + xmlParent + xmlComponents + strings.Replace(xmlDirect, `ref="demo"`, `ref="unknown"`, 1) + "</bom>", false},
+		{"xml foreign dependency", xmlHeader + xmlParent + xmlComponents + strings.Replace(xmlDirect, "<dependency ref=\"demo\"/>", "<other:dependency ref=\"demo\"/>", 1) + "</bom>", false},
+		{"xml duplicate product PURL", xmlHeader + strings.Replace(xmlParent, "</purl>", "</purl><purl>pkg:npm/app@2.0.0</purl>", 1) + xmlComponents + xmlDirect + "</bom>", false},
+		{"xml duplicate edge table", xmlHeader + xmlParent + xmlComponents + xmlDirect + xmlDirect + "</bom>", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			bom := testFile(t, t.TempDir(), "bom.json", []byte(header+tc.body+"}"))
+			name, content := "bom.json", header+tc.body+"}"
+			if strings.HasPrefix(tc.body, "<") {
+				name, content = "bom.xml", tc.body
+			}
+			bom := testFile(t, t.TempDir(), name, []byte(content))
 			var stdout, stderr bytes.Buffer
 			want := 1
 			if tc.applied {

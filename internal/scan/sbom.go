@@ -39,7 +39,7 @@ func SBOM(filename string) (Result, error) {
 	case len(body) > 0 && body[0] == '{':
 		components, scope, err = jsonSBOMComponents(body)
 	case len(body) > 0 && body[0] == '<':
-		components, err = xmlSBOMComponents(body)
+		components, scope, err = xmlSBOMComponents(body)
 	default:
 		components, err = spdxTagComponents(body)
 	}
@@ -114,6 +114,7 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 		default:
 			return nil, nil, errors.New("unsupported CycloneDX specification version")
 		}
+		document.Components = append(document.Components, document.Metadata.Component.Components...)
 		var scope *sbomVEXScope
 		if document.Metadata.Component.Ref != "" && len(document.Dependencies) > 0 && evidence.ValidateUniqueJSON(raw) == nil {
 			scope = buildSBOMVEXScope(document.Metadata.Component, document.Components, document.Dependencies)
