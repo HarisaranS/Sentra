@@ -12,6 +12,26 @@ import (
 	"sentra/internal/evidence"
 )
 
+type npmSBOMInput struct {
+	source string
+	data   []byte
+}
+
+func (input *npmSBOMInput) observe(name string, data []byte, oversized bool) {
+	if oversized {
+		return
+	}
+	if name == "npm-shrinkwrap.json" || (name == "package-lock.json" && input.source == "") {
+		input.source, input.data = name, data
+	}
+}
+
+func (input npmSBOMInput) apply(result *Result) {
+	if input.data != nil {
+		result.sbomVEX = npmLockSBOM(input.data, input.source, result.Packages)
+	}
+}
+
 func npmLockSBOM(data []byte, source string, inventory []Package) *sbomVEXScope {
 	type entry struct {
 		Name         string            `json:"name"`

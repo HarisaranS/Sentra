@@ -176,6 +176,7 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	var metadata osInventoryMetadata
+	var npmGraph npmSBOMInput
 	err = visitGitSnapshot(tree, false, func(name, id string) error {
 		npmMetadata := isNPMTreeMetadata(name)
 		nugetMetadata := isGitNuGetMetadata(name)
@@ -186,6 +187,7 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 		if err != nil {
 			return fmt.Errorf("committed file %q: %w", name, err)
 		}
+		npmGraph.observe(name, data, oversized)
 		if !oversized && (npmMetadata || nugetMetadata) {
 			if err := storeGitPackageMetadata(&metadata, name, data, npmMetadata, nugetMetadata); err != nil {
 				return err
@@ -202,6 +204,7 @@ func Repository(ctx context.Context, root, ref string) (Result, error) {
 	if err := addGitPackageMetadata(ctx, &result, &metadata); err != nil {
 		return Result{}, err
 	}
+	npmGraph.apply(&result)
 	return result, nil
 }
 

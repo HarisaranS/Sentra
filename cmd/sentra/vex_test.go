@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -475,6 +476,59 @@ func TestOpenVEXNPMWorkspaceMixedInventory(t *testing.T) {
 				if (item.VEX != nil) != (item.Package.Name == "used") {
 					t.Fatalf("assessment crossed workspace or inventory boundaries: %+v", item)
 				}
+			}
+		})
+	}
+}
+
+func TestOpenVEXWorkspaceRepositoryUsesCommittedLock(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	root, fixtures := t.TempDir(), t.TempDir()
+	const lock = `{"lockfileVersion":3,"packages":{
+		"":{"name":"workspace-root","version":"2.0.0","workspaces":["packages/*"]},
+		"node_modules/member":{"resolved":"packages/member","link":true},
+		"packages/member":{"name":"member","version":"1.0.0","dependencies":{"demo":"1.0.0"}},
+		"node_modules/demo":{"version":"1.0.0"}
+	}}`
+	testFile(t, root, "package-lock.json", []byte(lock))
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	git("init", "-q")
+	git("add", "package-lock.json")
+	git("-c", "user.name=Sentra", "-c", "user.email=sentra@example.test", "-c", "commit.gpgsign=false", "commit", "-qm", "workspace fixture")
+	changed := strings.Replace(lock, "workspace-root", "wrong-parent", 1)
+	testFile(t, root, "package-lock.json", []byte(changed))
+	db := testFile(t, fixtures, "db.json", []byte(`{"schema_version":1,"advisories":[{"id":"CVE-TEST","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"}]}`))
+	vex := testFile(t, fixtures, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/committed","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"CVE-TEST"},"status":"fixed","products":[
+			{"@id":"pkg:npm/workspace-root@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"}]}]}]}`))
+	for _, format := range []string{"cyclonedx", "spdx"} {
+		t.Run(format, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(context.Background(), []string{"repo", "--format", format, root}, &stdout, &stderr); code != 0 {
+				t.Fatalf("repository scan exit %d: %s", code, &stderr)
+			}
+			bom := testFile(t, fixtures, format+".json", stdout.Bytes())
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != 0 {
+				t.Fatalf("committed workspace assessment not applied, got %d: %s", code, &stderr)
+			}
+			var result scan.Result
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 1 || (*result.Vulnerabilities)[0].VEX == nil ||
+				(*result.Vulnerabilities)[0].VEX.Product != "pkg:npm/workspace-root@2.0.0" {
+				t.Fatalf("committed product scope lost: %s", &stdout)
 			}
 		})
 	}
