@@ -2,6 +2,7 @@ package scan
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 var nugetName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}$`)
@@ -71,6 +74,49 @@ func nugetPackages(filename string, data []byte) ([]Package, error) {
 	return packages, nil
 }
 
+var nugetXMLEncoding = regexp.MustCompile(`(?:^|[[:space:]])encoding[[:space:]]*=[[:space:]]*['"]([A-Za-z0-9._-]+)['"]`)
+
+// NuGet's legacy XML can be UTF-8 or UTF-16. Decode UTF-16 before the
+// standard XML parser reads its declaration, and reject invalid code units.
+func nugetConfigXML(data []byte) ([]byte, string, error) {
+	var order binary.ByteOrder
+	var encoding string
+	if len(data) >= 2 {
+		switch {
+		case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+			order, encoding, data = binary.LittleEndian, "utf-16le", data[2:]
+		case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+			order, encoding, data = binary.BigEndian, "utf-16be", data[2:]
+		case data[0] == '<' && data[1] == 0:
+			order, encoding = binary.LittleEndian, "utf-16le"
+		case data[0] == 0 && data[1] == '<':
+			order, encoding = binary.BigEndian, "utf-16be"
+		}
+	}
+	if order == nil {
+		return data, "utf-8", nil
+	}
+	if len(data)%2 != 0 {
+		return nil, "", errors.New("truncated UTF-16 NuGet packages.config")
+	}
+	decoded := make([]byte, 0, len(data)/2)
+	for offset := 0; offset < len(data); offset += 2 {
+		value := rune(order.Uint16(data[offset:]))
+		if utf16.IsSurrogate(value) {
+			if offset+4 > len(data) {
+				return nil, "", errors.New("invalid UTF-16 NuGet packages.config")
+			}
+			value = utf16.DecodeRune(value, rune(order.Uint16(data[offset+2:])))
+			if value == utf8.RuneError {
+				return nil, "", errors.New("invalid UTF-16 NuGet packages.config")
+			}
+			offset += 2
+		}
+		decoded = utf8.AppendRune(decoded, value)
+	}
+	return decoded, encoding, nil
+}
+
 func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 	var config struct {
 		XMLName xml.Name `xml:"packages"`
@@ -79,7 +125,17 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 			Version string `xml:"version,attr"`
 		} `xml:"package"`
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	raw, encoding, err := nugetConfigXML(data)
+	if err != nil {
+		return nil, err
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(raw))
+	decoder.CharsetReader = func(declared string, input io.Reader) (io.Reader, error) {
+		if encoding != "utf-8" && (strings.EqualFold(declared, "utf-16") || strings.EqualFold(declared, encoding)) {
+			return input, nil
+		}
+		return nil, errors.New("unexpected NuGet packages.config encoding")
+	}
 	for {
 		token, err := decoder.Token()
 		if err != nil {
@@ -92,7 +148,16 @@ func nugetConfigPackages(filename string, data []byte) ([]Package, error) {
 			break
 		}
 		switch value := token.(type) {
-		case xml.Comment, xml.ProcInst:
+		case xml.Comment:
+			continue
+		case xml.ProcInst:
+			if value.Target == "xml" && encoding != "utf-8" {
+				declared := nugetXMLEncoding.FindSubmatch(value.Inst)
+				if len(declared) == 2 && !strings.EqualFold(string(declared[1]), "utf-16") &&
+					!strings.EqualFold(string(declared[1]), encoding) {
+					return nil, errors.New("unexpected NuGet packages.config encoding")
+				}
+			}
 			continue
 		case xml.CharData:
 			if len(bytes.TrimSpace(bytes.TrimPrefix(value, []byte{0xef, 0xbb, 0xbf}))) == 0 {

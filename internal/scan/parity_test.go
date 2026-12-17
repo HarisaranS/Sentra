@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 func TestTreeScansUseSelectedSnapshots(t *testing.T) {
@@ -259,5 +261,44 @@ func TestNuGetLegacyPackagesConfigInventory(t *testing.T) {
 	}
 	if _, err := additionalPackages(name, append([]byte{0xef, 0xbb, 0xbf}, input...)); err != nil {
 		t.Fatalf("rejected UTF-8 byte order mark: %v", err)
+	}
+}
+
+func TestNuGetLegacyUTF16(t *testing.T) {
+	for _, fixture := range []struct {
+		name  string
+		order binary.AppendByteOrder
+		bom   []byte
+	}{
+		{"utf-16le", binary.LittleEndian, []byte{0xff, 0xfe}},
+		{"utf-16be", binary.BigEndian, []byte{0xfe, 0xff}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			encode := func(declaration string) []byte {
+				document := `<?xml version="1.0" encoding="` + declaration + `"?>` +
+					`<!-- Unicode 𐐀 --><packages><package id="Fixture.Legacy" version="1.2.3"/></packages>`
+				data := append([]byte(nil), fixture.bom...)
+				for _, code := range utf16.Encode([]rune(document)) {
+					data = fixture.order.AppendUint16(data, code)
+				}
+				return data
+			}
+			for _, declaration := range []string{"utf-16", fixture.name} {
+				data := encode(declaration)
+				packages, err := additionalPackages("packages.config", data)
+				if err != nil || len(packages) != 1 || packages[0].Name != "fixture.legacy" {
+					t.Fatalf("unexpected inventory for %s: %+v, %v", declaration, packages, err)
+				}
+			}
+			for _, data := range [][]byte{
+				encode("utf-8"),
+				append(encode("utf-16"), 0),
+				fixture.order.AppendUint16(append([]byte(nil), fixture.bom...), 0xd800),
+			} {
+				if _, err := additionalPackages("packages.config", data); err == nil {
+					t.Fatal("accepted mismatched or malformed UTF-16")
+				}
+			}
+		})
 	}
 }
