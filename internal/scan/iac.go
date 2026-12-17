@@ -93,6 +93,10 @@ type literalBooleanRule struct {
 }
 
 var literalBooleanRules = map[string][]literalBooleanRule{
+	"aws_elb": {
+		{"connection_draining", "classic-draining-disabled", "The Classic Load Balancer explicitly disables connection draining.", false},
+		{"cross_zone_load_balancing", "classic-cross-zone-disabled", "The Classic Load Balancer explicitly disables cross-zone load balancing.", false},
+	},
 	"aws_kms_key": {
 		{"enable_key_rotation", "kms-rotation-disabled", "An eligible symmetric KMS key explicitly disables automatic rotation.", false},
 	},
@@ -239,6 +243,7 @@ func terraformPointerToken(value string) string {
 var rdsClusterRestoreFields = []string{"snapshot_identifier", "replication_source_identifier", "global_cluster_identifier"}
 
 var terraformContextFields = map[string][]string{
+	"aws_elb":                         {"desync_mitigation_mode"},
 	"aws_lb_listener_rule":            {"listener_arn"},
 	"aws_alb_listener_rule":           {"listener_arn"},
 	"aws_lb_listener":                 {"protocol"},
@@ -260,6 +265,12 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 			return err
 		}
 	case "aws_elb":
+		if elbProtocol(properties["desync_mitigation_mode"]) == "MONITOR" {
+			if err := appendELBListenerFinding(result, "terraform", "classic-desync-monitor", filename, pointer+"/desync_mitigation_mode", 0,
+				"The Classic Load Balancer monitors HTTP desync without defensive or strictest mitigation."); err != nil {
+				return err
+			}
+		}
 		var listeners []struct {
 			Protocol json.RawMessage `json:"lb_protocol"`
 		}

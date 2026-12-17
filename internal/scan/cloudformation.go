@@ -9,6 +9,9 @@ import (
 )
 
 var cloudFormationRules = map[string][]literalBooleanRule{
+	"AWS::ElasticLoadBalancing::LoadBalancer": {
+		{"CrossZone", "classic-cross-zone-disabled", "The Classic Load Balancer explicitly disables cross-zone load balancing.", false},
+	},
 	"AWS::KMS::Key": {
 		{"EnableKeyRotation", "kms-rotation-disabled", "An eligible symmetric KMS key explicitly disables automatic rotation.", false},
 	},
@@ -122,6 +125,13 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			}
 		}
 		if resource.Type == "AWS::ElasticLoadBalancing::LoadBalancer" {
+			var draining struct{ Enabled json.RawMessage }
+			if json.Unmarshal(properties["ConnectionDrainingPolicy"], &draining) == nil && bytes.Equal(bytes.TrimSpace(draining.Enabled), []byte("false")) {
+				if err := appendELBListenerFinding(result, "cloudformation", "classic-draining-disabled", filename, pointer+"ConnectionDrainingPolicy/Enabled", document,
+					"The Classic Load Balancer explicitly disables connection draining."); err != nil {
+					return err
+				}
+			}
 			raw, present := properties["AccessLoggingPolicy"]
 			var policy struct {
 				Enabled json.RawMessage `json:"Enabled"`

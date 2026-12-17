@@ -856,3 +856,50 @@ output "http" { value = aws_lb_listener.http[1 + 2].arn }`,
 		t.Fatalf("unexpected static reference resolution: %+v", result.Misconfigurations)
 	}
 }
+
+func TestClassicLoadBalancerAdditionalControls(t *testing.T) {
+	for name, raw := range map[string]string{
+		"main.tf": `resource "aws_elb" "classic" {
+ connection_draining = false
+ cross_zone_load_balancing = false
+ desync_mitigation_mode = "monitor"
+ access_logs { bucket = "logs" }
+}
+resource "aws_elb" "unknown" {
+ connection_draining = var.draining
+ cross_zone_load_balancing = true
+ desync_mitigation_mode = "defensive"
+ access_logs { bucket = "logs" }
+}`,
+		"template.json": `{"Resources":{"Classic":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer","Properties":{
+		"CrossZone":false,"ConnectionDrainingPolicy":{"Enabled":false},"AccessLoggingPolicy":{"Enabled":true}
+		}},"Unknown":{"Type":"AWS::ElasticLoadBalancing::LoadBalancer","Properties":{
+		"CrossZone":{"Ref":"CrossZone"},"ConnectionDrainingPolicy":{"Ref":"Policy"},"AccessLoggingPolicy":{"Enabled":true}
+		}}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(raw), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			controls := map[string]int{}
+			for _, finding := range result.Misconfigurations {
+				if finding.Control == nil || finding.Pointer == "" {
+					t.Fatalf("missing mapping or pointer: %+v", finding)
+				}
+				controls[finding.Control.Control]++
+			}
+			want := 2
+			if name == "main.tf" {
+				want++
+				if controls["ELB.14"] != 1 {
+					t.Fatalf("missing desync mapping: %v", controls)
+				}
+			}
+			if len(result.Misconfigurations) != want || controls["ELB.7"] != 1 || controls["ELB.9"] != 1 {
+				t.Fatalf("unexpected controls: %v", controls)
+			}
+		})
+	}
+}
