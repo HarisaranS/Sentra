@@ -25,7 +25,7 @@ func TestGuestfishInventoryUsesBoundedDownloads(t *testing.T) {
 			response.WriteString("false\n")
 		}
 	}
-	response.WriteString(strings.Repeat("false\n", 5+2*len(vmNPMRoots)))
+	response.WriteString(strings.Repeat("false\n", 7+2*len(vmNPMRoots)))
 	var commands bytes.Buffer
 	result, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response.String())), "xfs", directory, VMCachePaths{})
 	if err != nil || len(result) != 1 || string(result[rpmLocations[0]+"/rpmdb.sqlite"]) != metadata ||
@@ -56,9 +56,9 @@ func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
 			absent := strings.Repeat("false\n", len(inventoryPaths()))
 			response := absent
 			if fixture.root != "" {
-				response += strings.Repeat("false\n", 5+2*len(vmNPMRoots)) + absent
+				response += strings.Repeat("false\n", 7+2*len(vmNPMRoots)) + absent
 			}
-			response += fmt.Sprintf("true\nsentra-inventory-list-complete\ntrue\n%d\nsentra-download-complete\n", len(control)) + strings.Repeat("false\n", 4+2*len(vmNPMRoots))
+			response += fmt.Sprintf("true\nsentra-inventory-list-complete\ntrue\n%d\nsentra-download-complete\n", len(control)) + strings.Repeat("false\n", 6+2*len(vmNPMRoots))
 			var commands bytes.Buffer
 			data, err := guestfishInventory(context.Background(), &commands, bufio.NewScanner(strings.NewReader(response)), fixture.kind, dir, VMCachePaths{})
 			if err != nil || len(data) != 1 || string(data[name]) != control {

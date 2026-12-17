@@ -358,3 +358,19 @@ func TestNuGetExtractedCacheInventory(t *testing.T) {
 		t.Fatalf("expected version/path conflict: %v", err)
 	}
 }
+
+func TestVMNuGetConfigCacheRoot(t *testing.T) {
+	for xml, expected := range map[string]string{
+		`<configuration><config><add key="globalPackagesFolder" value="../../ci/packages" /></config></configuration>`:                                   "opt/ci/packages",
+		`<configuration><config><add key="globalPackagesFolder" value="/cache/packages" /></config></configuration>`:                                     "cache/packages",
+		`<configuration><config><add key="globalPackagesFolder" value="/cache/packages" /><remove key="globalPackagesFolder"/></config></configuration>`: "",
+		`<configuration><config><add key="globalPackagesFolder" value="/cache/packages" /><clear/></config></configuration>`:                             "",
+		`<configuration><config><clear/><add key="globalPackagesFolder" value="/cache/packages"/></config></configuration>`:                              "cache/packages",
+		`<configuration><config><add key="globalPackagesFolder" value="%NUGET_PACKAGES%"/></config></configuration>`:                                     "",
+		`<configuration><config><add key="globalPackagesFolder" value="../../../../outside"/></config></configuration>`:                                  "",
+	} {
+		if actual := nugetConfigCacheRoot("opt/build/app/NuGet.Config", []byte(xml)); actual != expected {
+			t.Errorf("cache for %s: got %q, want %q", xml, actual, expected)
+		}
+	}
+}

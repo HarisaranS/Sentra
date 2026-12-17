@@ -75,9 +75,10 @@ func TestVMDistrolessInventory(t *testing.T) {
 	const customCache = "opt/fixture/cache"
 	const customCacheManifest = customCache + "/demo.custom/4.5.6/demo.custom.nuspec"
 	for name, body := range map[string]string{
-		cacheManifest:                 `<package><metadata><id>Demo.Cache</id><version>1.2.3</version></metadata></package>`,
-		cacheDir + "/.nupkg.metadata": `{"version":2}`,
-		customCacheManifest:           `<package><metadata><id>Demo.Custom</id><version>4.5.6</version></metadata></package>`,
+		cacheManifest:                                      `<package><metadata><id>Demo.Cache</id><version>1.2.3</version></metadata></package>`,
+		cacheDir + "/.nupkg.metadata":                      `{"version":2}`,
+		"opt/fixture/NuGet.Config":                         `<configuration><config><add key="globalPackagesFolder" value="cache"/></config></configuration>`,
+		customCacheManifest:                                `<package><metadata><id>Demo.Custom</id><version>4.5.6</version></metadata></package>`,
 		customCache + "/demo.custom/4.5.6/.nupkg.metadata": `{"version":2}`,
 	} {
 		filename := filepath.Join(root, name)
@@ -110,7 +111,7 @@ func TestVMDistrolessInventory(t *testing.T) {
 				t.Fatalf("build image: %v: %s", err, output)
 			}
 			result, err := VMDisk(context.Background(), image, "/usr/sbin/debugfs")
-			if err != nil || len(result.Packages) != 6 || result.Packages[4].Source != memberSource || result.Packages[5].Source != customSource {
+			if err != nil || len(result.Packages) != 7 || result.Packages[5].Source != memberSource || result.Packages[6].Source != customSource {
 				t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
 			}
 			pkg := result.Packages[0]
@@ -121,19 +122,22 @@ func TestVMDistrolessInventory(t *testing.T) {
 			if cache.Ecosystem != "nuget" || cache.Name != "demo.cache" || cache.Version != "1.2.3" || cache.Source != cacheManifest {
 				t.Fatalf("unexpected NuGet cache package: %+v", cache)
 			}
-			stored := result.Packages[2]
+			if custom := result.Packages[2]; custom.Source != customCacheManifest || custom.Version != "4.5.6" {
+				t.Fatalf("unexpected NuGet config cache package: %+v", custom)
+			}
+			stored := result.Packages[3]
 			if stored.Name != "@scope/stored" || stored.Version != "3.4.5" || stored.License != "ISC" || stored.Source != pnpmSource {
 				t.Fatalf("unexpected pnpm virtual-store package: %+v", stored)
 			}
-			npm := result.Packages[3]
+			npm := result.Packages[4]
 			if npm.Ecosystem != "npm" || npm.Name != "@scope/demo" || npm.Version != "1.2.3" ||
 				npm.License != "MIT" || npm.Source != npmSource {
 				t.Fatalf("unexpected installed npm package: %+v", npm)
 			}
 			result, err = VMDiskWithTools(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",
 				"/usr/bin/guestfish", "/vendor/pnpm-store", "vendor/pnpm-store")
-			if err != nil || len(result.Packages) != 6 || result.Packages[4].Source != memberSource || result.Packages[5].Source != customSource ||
-				result.Packages[5].Version != "7.8.9" {
+			if err != nil || len(result.Packages) != 7 || result.Packages[5].Source != memberSource || result.Packages[6].Source != customSource ||
+				result.Packages[6].Version != "7.8.9" {
 				t.Fatalf("unexpected custom pnpm store inventory: %+v, %v", result.Packages, err)
 			}
 			result, err = VMDiskWithCachePaths(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",

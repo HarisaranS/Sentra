@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
@@ -107,22 +108,83 @@ func deduplicateNuGetCachePackages(packages []Package, installed map[string]Pack
 	})
 }
 
+const nugetConfigName = "NuGet.Config"
+
+func nugetConfigCacheRoot(name string, raw []byte) string {
+	var config struct {
+		XMLName  xml.Name `xml:"configuration"`
+		Settings struct {
+			Operations []struct {
+				XMLName xml.Name
+				Key     string `xml:"key,attr"`
+				Value   string `xml:"value,attr"`
+			} `xml:",any"`
+		} `xml:"config"`
+	}
+	if len(raw) == 0 || decodeNuGetXML(raw, &config) != nil {
+		return ""
+	}
+	var cache string
+	for _, operation := range config.Settings.Operations {
+		if operation.XMLName.Local == "clear" {
+			cache = ""
+		}
+		if !strings.EqualFold(operation.Key, "globalPackagesFolder") {
+			continue
+		}
+		switch operation.XMLName.Local {
+		case "add":
+			cache = strings.TrimSpace(operation.Value)
+		case "remove":
+			cache = ""
+		}
+	}
+	return resolveVMConfigPath(path.Dir(name), cache)
+}
+
 // readVMNuGetCache discovers extracted packages without opening cached archives
 // or mounting the disk on the host.
 func readVMNuGetCache(ctx context.Context, files map[string][]byte,
-	list func(string) ([]string, error), read func(string) ([]byte, error), customRoots ...string) error {
+	list func(string) ([]string, error), read func(string) ([]byte, error), configs, customRoots []string) error {
 	homes, err := list("home")
 	if err != nil {
 		return err
 	}
 	slices.Sort(homes)
 	roots := []string{".nuget/packages", "root/.nuget/packages"}
+	userHomes := []string{"root"}
 	for _, home := range homes {
 		if vmStoreComponent.MatchString(home) && !strings.HasPrefix(home, ".") {
+			userHomes = append(userHomes, path.Join("home", home))
 			roots = append(roots, path.Join("home", home, ".nuget/packages"))
 			if len(roots) > 128 {
 				return errors.New("VM NuGet cache discovery exceeds the home directory limit")
 			}
+		}
+	}
+	for _, home := range userHomes {
+		for _, directory := range []string{".nuget/NuGet", ".config/NuGet"} {
+			names, err := list(path.Join(home, directory))
+			if err != nil {
+				return err
+			}
+			for _, name := range names {
+				if strings.EqualFold(name, nugetConfigName) {
+					configs = append(configs, path.Join(home, directory, name))
+				}
+			}
+		}
+	}
+	if len(configs) > 256 {
+		return errors.New("VM NuGet cache discovery exceeds the config file limit")
+	}
+	for _, name := range configs {
+		raw, err := read(name)
+		if err != nil {
+			return err
+		}
+		if root := nugetConfigCacheRoot(name, raw); root != "" {
+			roots = append(roots, root)
 		}
 	}
 	roots = append(roots, customRoots...)

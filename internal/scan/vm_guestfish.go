@@ -229,7 +229,7 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 				return nil, err
 			}
 			for index, base := range names {
-				if base != pnpmWorkspaceMarker {
+				if !isVMInventoryMarker(base) {
 					continue
 				}
 				state, err := query("is-file " + remote + "/" + base + " followsymlinks:false")
@@ -259,11 +259,7 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 			}
 			return read(root, name, " followsymlinks:false")
 		}
-		if err := readVMNPMInventory(ctx, result, listNPM, readNPM, paths.PNPM...); err != nil {
-			return nil, err
-		}
-		listCache := func(name string) ([]string, error) { return list(root + "/" + name) }
-		if err := readVMNuGetCache(ctx, result, listCache, readNPM, paths.NuGet...); err != nil {
+		if err := readVMApplicationInventory(ctx, result, listNPM, readNPM, paths); err != nil {
 			return nil, err
 		}
 		for name := range result {

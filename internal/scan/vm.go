@@ -183,7 +183,7 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		}
 		var names []string
 		for _, entry := range entries {
-			if entry.directory || entry.name == pnpmWorkspaceMarker {
+			if entry.directory || isVMInventoryMarker(entry.name) {
 				names = append(names, entry.name)
 			}
 		}
@@ -204,10 +204,7 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		}
 		return nil, nil
 	}
-	if err := readVMNPMInventory(ctx, data, list, read, paths.PNPM...); err != nil {
-		return nil, err
-	}
-	if err := readVMNuGetCache(ctx, data, list, read, paths.NuGet...); err != nil {
+	if err := readVMApplicationInventory(ctx, data, list, read, paths); err != nil {
 		return nil, err
 	}
 	return vmInventory(ctx, data)

@@ -58,6 +58,10 @@ func vmProjectStore(project string, config []byte) string {
 			(configured[0] == '\'' && configured[len(configured)-1] == '\'')) {
 		configured = configured[1 : len(configured)-1]
 	}
+	return resolveVMConfigPath(project, configured)
+}
+
+func resolveVMConfigPath(project, configured string) string {
 	if configured == "" {
 		return ""
 	}
@@ -73,7 +77,7 @@ func vmProjectStore(project string, config []byte) string {
 	} else {
 		configured = path.Clean(strings.TrimPrefix(configured, "/"))
 	}
-	paths, err := normalizeVMStorePaths([]string{configured})
+	paths, err := normalizeVMInventoryPaths([]string{configured}, "cache path")
 	if err != nil {
 		return ""
 	}
@@ -82,28 +86,35 @@ func vmProjectStore(project string, config []byte) string {
 
 const pnpmWorkspaceMarker = "pnpm-workspace.yaml"
 
-// Discovery visits a bounded set of directories and uses the workspace file
-// as a marker.
-func discoverVMWorkspaces(ctx context.Context, list func(string) ([]string, error)) ([]string, error) {
+func isVMInventoryMarker(name string) bool {
+	return name == pnpmWorkspaceMarker || strings.EqualFold(name, nugetConfigName)
+}
+
+// Discovery visits a bounded set of directories for package-manager metadata.
+func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string, error)) (workspaces, configs []string, err error) {
 	const maxDirectories, maxDepth = 128, 5
 	type entry struct {
 		name  string
 		depth int
 	}
 	queue := []entry{{".", 0}}
-	var projects []string
 	for index := 0; index < len(queue); index++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dir := queue[index]
 		names, err := list(dir.name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		slices.Sort(names)
-		if slices.Contains(names, pnpmWorkspaceMarker) {
-			projects = append(projects, dir.name)
+		for _, name := range names {
+			if name == pnpmWorkspaceMarker {
+				workspaces = append(workspaces, dir.name)
+			}
+			if strings.EqualFold(name, nugetConfigName) {
+				configs = append(configs, path.Join(dir.name, name))
+			}
 		}
 		if dir.depth >= maxDepth {
 			continue
@@ -113,7 +124,7 @@ func discoverVMWorkspaces(ctx context.Context, list func(string) ([]string, erro
 				break
 			}
 			if !vmStoreComponent.MatchString(base) || strings.HasPrefix(base, ".") ||
-				base == "node_modules" || base == pnpmWorkspaceMarker {
+				base == "node_modules" || isVMInventoryMarker(base) {
 				continue
 			}
 			name := path.Join(dir.name, base)
@@ -125,11 +136,12 @@ func discoverVMWorkspaces(ctx context.Context, list func(string) ([]string, erro
 			queue = append(queue, entry{name, dir.depth + 1})
 		}
 	}
-	return projects, nil
+	return workspaces, configs, nil
 }
 
-func readVMNPMInventory(ctx context.Context, data map[string][]byte, list func(string) ([]string, error), read func(string) ([]byte, error), pnpmStores ...string) error {
-	workspaces, err := discoverVMWorkspaces(ctx, list)
+func readVMApplicationInventory(ctx context.Context, data map[string][]byte, list func(string) ([]string, error),
+	read func(string) ([]byte, error), paths VMCachePaths) error {
+	workspaces, configs, err := discoverVMApplicationFiles(ctx, list)
 	if err != nil {
 		return err
 	}
@@ -137,7 +149,10 @@ func readVMNPMInventory(ctx context.Context, data map[string][]byte, list func(s
 	for _, name := range vmNPMRoots {
 		projects = append(projects, path.Dir(name))
 	}
-	return readNPMProjects(ctx, data, list, read, workspaces, projects, pnpmStores)
+	if err := readNPMProjects(ctx, data, list, read, workspaces, projects, paths.PNPM); err != nil {
+		return err
+	}
+	return readVMNuGetCache(ctx, data, list, read, configs, paths.NuGet)
 }
 
 func readNPMProjects(ctx context.Context, data map[string][]byte, list func(string) ([]string, error),
