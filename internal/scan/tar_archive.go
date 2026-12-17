@@ -107,7 +107,7 @@ func scanTarArchive(ctx context.Context, filename string) (Result, error) {
 		}
 		limit := fileLimit(name)
 		nested := isNestedPackageArchive(name)
-		inventory := osInventoryPath(name)
+		inventory := artifactInventoryPath(name)
 		if nested {
 			limit = maxNestedArchiveBytes
 		} else if inventory {

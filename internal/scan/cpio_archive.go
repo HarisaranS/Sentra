@@ -91,7 +91,7 @@ func scanCPIOArchive(ctx context.Context, filename string) (Result, error) {
 			}
 			paths[name] = true
 		}
-		inventory := keep && osInventoryPath(name)
+		inventory := keep && artifactInventoryPath(name)
 		nested := keep && isNestedPackageArchive(name)
 		maxSize := fileLimit(name)
 		if inventory {

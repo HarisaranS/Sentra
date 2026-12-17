@@ -326,8 +326,8 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 	replaced := make(map[string]bool)
 	seen := make(map[string]bool)
 	var records int
-	var debFragmentBytes, npmMetadataBytes int64
-	var npmMetadataEntries int
+	var debFragmentBytes, packageMetadataBytes int64
+	var packageMetadataEntries int
 	for count := 0; ; count++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -382,13 +382,13 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		fragment := isDebStatusFragment(name)
 		if nested {
 			limit = maxNestedArchiveBytes
-		} else if osInventoryPath(name) {
+		} else if artifactInventoryPath(name) {
 			limit = osInventoryLimit(name)
 		}
 		var item imageFile
 		if header.Size > limit {
 			item.err = analyzeFile(ctx, name, nil, true, &item.scan)
-			if osInventoryPath(name) {
+			if artifactInventoryPath(name) {
 				item.err = fmt.Errorf("image inventory metadata %q exceeds the size limit", name)
 			}
 		} else {
@@ -398,18 +398,18 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 					return errors.New("image layer Debian status fragments exceed the size limit")
 				}
 			}
-			if npmMetadata {
-				npmMetadataBytes += header.Size
-				npmMetadataEntries++
-				if npmMetadataBytes > maxZIPExpandedBytes || npmMetadataEntries > maxZIPScanEntries {
-					return errors.New("image layer npm metadata exceeds the scan budget")
+			if npmMetadata || isNuGetCacheMetadata(name) {
+				packageMetadataBytes += header.Size
+				packageMetadataEntries++
+				if packageMetadataBytes > maxZIPExpandedBytes || packageMetadataEntries > maxZIPScanEntries {
+					return errors.New("image layer package metadata exceeds the scan budget")
 				}
 			}
 			data, err := io.ReadAll(archive)
 			if err != nil {
 				return err
 			}
-			if osInventoryPath(name) || npmMetadata {
+			if artifactInventoryPath(name) || npmMetadata {
 				item.data = data
 			}
 			if installedNPMName(name) == "" {
@@ -449,19 +449,19 @@ func applyLayer(ctx context.Context, content io.Reader, files map[string]imageFi
 		files[name] = item
 	}
 	records = 0
-	debFragmentBytes, npmMetadataBytes, npmMetadataEntries = 0, 0, 0
+	debFragmentBytes, packageMetadataBytes, packageMetadataEntries = 0, 0, 0
 	for name, item := range files {
 		records += recordCount(item.scan)
 		if isDebStatusFragment(name) {
 			debFragmentBytes += int64(len(item.data))
 		}
-		if item.data != nil && isNPMTreeMetadata(name) {
-			npmMetadataBytes += int64(len(item.data))
-			npmMetadataEntries++
+		if item.data != nil && (isNPMTreeMetadata(name) || isNuGetCacheMetadata(name)) {
+			packageMetadataBytes += int64(len(item.data))
+			packageMetadataEntries++
 		}
 	}
-	if npmMetadataBytes > maxZIPExpandedBytes || npmMetadataEntries > maxZIPScanEntries {
-		return errors.New("image npm metadata exceeds the scan budget")
+	if packageMetadataBytes > maxZIPExpandedBytes || packageMetadataEntries > maxZIPScanEntries {
+		return errors.New("image package metadata exceeds the scan budget")
 	}
 	if debFragmentBytes > maxLockBytes {
 		return errors.New("image Debian status fragments exceed the size limit")

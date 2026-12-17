@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,21 +11,35 @@ import (
 	"strings"
 )
 
-// nugetCacheLocation recognizes NuGet's ID/version/ID.nuspec layout.
-// The extraction marker distinguishes an installed entry from a source file.
+const nugetCacheMarker = ".nupkg.metadata"
+
+func nugetCacheIdentity(filename string) (id, version string, valid bool) {
+	base := path.Base(filename)
+	extension := path.Ext(base)
+	dir := path.Dir(filename)
+	id = strings.ToLower(path.Base(path.Dir(dir)))
+	if base != nugetCacheMarker && (!strings.EqualFold(extension, ".nuspec") ||
+		!strings.EqualFold(strings.TrimSuffix(base, extension), id)) {
+		return "", "", false
+	}
+	version, valid = canonicalNuGet(path.Base(dir))
+	return id, version, valid && nugetName.MatchString(id)
+}
+
+func isNuGetCacheMetadata(filename string) bool {
+	_, _, valid := nugetCacheIdentity(filename)
+	return valid
+}
+
 func nugetCacheLocation(filename string) (id, version string, installed bool, err error) {
-	base := filepath.Base(filename)
-	extension := filepath.Ext(base)
-	if !strings.EqualFold(extension, ".nuspec") {
+	if path.Base(filepath.ToSlash(filename)) == nugetCacheMarker {
 		return "", "", false, nil
 	}
-	id = strings.ToLower(strings.TrimSuffix(base, extension))
-	dir := filepath.Dir(filename)
-	version, valid := canonicalNuGet(filepath.Base(dir))
-	if !valid || !nugetName.MatchString(id) || !strings.EqualFold(filepath.Base(filepath.Dir(dir)), id) {
+	id, version, valid := nugetCacheIdentity(filepath.ToSlash(filename))
+	if !valid {
 		return "", "", false, nil
 	}
-	info, err := os.Lstat(filepath.Join(dir, ".nupkg.metadata"))
+	info, err := os.Lstat(filepath.Join(filepath.Dir(filename), nugetCacheMarker))
 	if errors.Is(err, os.ErrNotExist) {
 		return "", "", false, nil
 	}
@@ -32,6 +47,40 @@ func nugetCacheLocation(filename string) (id, version string, installed bool, er
 		return "", "", false, err
 	}
 	return id, version, info.Mode().IsRegular(), nil
+}
+
+func nugetCacheArchiveName(filename, id string) string {
+	dir := path.Dir(filename)
+	return path.Join(dir, id+"."+strings.ToLower(path.Base(dir))+".nupkg")
+}
+
+func addNuGetCacheInventory(ctx context.Context, result *Result, metadata func(string) []byte, names []string) error {
+	installed := make(map[string]Package)
+	for _, name := range names {
+		if path.Base(name) == nugetCacheMarker {
+			continue
+		}
+		id, version, valid := nugetCacheIdentity(name)
+		if !valid || metadata(path.Join(path.Dir(name), nugetCacheMarker)) == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pkg, err := readNuGetCachePackage(name, id, version, metadata(name))
+		if err != nil {
+			return err
+		}
+		if recordCount(*result) >= maxResultRecords {
+			return errors.New("NuGet cache inventory exceeds the scan record limit")
+		}
+		result.Packages = append(result.Packages, pkg)
+		installed[nugetCacheArchiveName(name, id)] = pkg
+	}
+	if len(installed) != 0 {
+		result.Packages = deduplicateNuGetCachePackages(result.Packages, installed)
+	}
+	return nil
 }
 
 func readNuGetCachePackage(relative, id, version string, data []byte) (Package, error) {

@@ -259,4 +259,22 @@ func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
 	if err != nil || len(result.Packages)+len(result.Licenses) != 0 {
 		t.Fatalf("whiteout did not remove inventory: %+v, %v", result, err)
 	}
+	const cached = "cache/demo/1.2.3/demo.nuspec"
+	if err := applyLayer(ctx, layer(map[string][]byte{
+		cached:                             []byte(`<package><metadata><id>Demo</id><version>1.2.3</version></metadata></package>`),
+		"cache/demo/1.2.3/.nupkg.metadata": []byte(`{"version":2}`),
+	}), files, &budget); err != nil {
+		t.Fatal(err)
+	}
+	result, err = imageResult(ctx, files)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0].Source != cached {
+		t.Fatalf("unexpected NuGet cache inventory: %+v, %v", result.Packages, err)
+	}
+	if err := applyLayer(ctx, layer(map[string][]byte{"cache/demo/1.2.3/.wh..nupkg.metadata": nil}), files, &budget); err != nil {
+		t.Fatal(err)
+	}
+	result, err = imageResult(ctx, files)
+	if err != nil || len(result.Packages) != 0 {
+		t.Fatalf("NuGet package remained after marker whiteout: %+v, %v", result.Packages, err)
+	}
 }

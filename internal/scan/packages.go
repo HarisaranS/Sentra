@@ -28,6 +28,10 @@ func osInventoryPath(name string) bool {
 	}
 }
 
+func artifactInventoryPath(name string) bool {
+	return osInventoryPath(name) || isNuGetCacheMetadata(name)
+}
+
 func osInventoryLimit(name string) int64 {
 	if rpmMetadataPath(name) {
 		return maxRPMDatabaseBytes
@@ -129,7 +133,7 @@ func addOSInventory(ctx context.Context, result *Result, metadata func(string) [
 			result.Packages = append(result.Packages, pkg)
 		}
 	}
-	return nil
+	return addNuGetCacheInventory(ctx, result, metadata, paths)
 }
 
 func apkPackages(raw []byte, distro, version string) ([]Package, error) {

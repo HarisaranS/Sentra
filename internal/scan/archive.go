@@ -139,7 +139,7 @@ func walkArchive(ctx context.Context, reader *zip.Reader, prefix string, depth i
 		location := prefix + name
 		limit := fileLimit(name)
 		nested := isNestedPackageArchive(name)
-		inventory := metadata != nil && osInventoryPath(name)
+		inventory := metadata != nil && artifactInventoryPath(name)
 		if nested {
 			limit = maxNestedArchiveBytes
 		} else if inventory {
