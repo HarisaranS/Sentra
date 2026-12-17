@@ -232,16 +232,22 @@ func analyzeArchiveMember(ctx context.Context, name, location string, data []byt
 		}
 		prefix := location + "!/"
 		var observe func(string, []byte)
-		var manifest nugetManifest
-		extension := strings.ToLower(path.Ext(name))
-		if extension == ".nupkg" || extension == ".snupkg" {
+		var appendPackage func(*Result, string) error
+		switch strings.ToLower(path.Ext(name)) {
+		case ".nupkg", ".snupkg":
+			var manifest nugetManifest
 			observe = manifest.observe
+			appendPackage = manifest.appendTo
+		case ".egg":
+			var manifest eggManifest
+			observe = manifest.observe
+			appendPackage = manifest.appendTo
 		}
 		if err := walkArchive(ctx, child, prefix, "", depth+1, entryBudget, remaining, result, observe, nil); err != nil {
 			return err
 		}
-		if observe != nil {
-			if err := manifest.appendTo(result, prefix); err != nil {
+		if appendPackage != nil {
+			if err := appendPackage(result, prefix); err != nil {
 				return fmt.Errorf("%q: %w", location, err)
 			}
 		}
@@ -256,7 +262,7 @@ func analyzeArchiveMember(ctx context.Context, name, location string, data []byt
 
 func isNestedPackageArchive(filename string) bool {
 	switch strings.ToLower(path.Ext(filename)) {
-	case ".jar", ".war", ".ear", ".aar", ".whl", ".nupkg", ".snupkg":
+	case ".jar", ".war", ".ear", ".aar", ".whl", ".egg", ".nupkg", ".snupkg":
 		return true
 	default:
 		return false

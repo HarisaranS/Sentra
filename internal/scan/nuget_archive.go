@@ -55,14 +55,15 @@ func (n *nugetManifest) observe(name string, data []byte) {
 	}
 }
 
-func (n nugetManifest) appendTo(result *Result, prefix string) error {
+func (n *nugetManifest) appendTo(result *Result, prefix string) error {
 	if n.count != 1 || n.pkg.Name == "" {
 		return errors.New("expected one valid root NuGet package manifest")
 	}
 	if recordCount(*result) >= maxResultRecords {
 		return errors.New("NuGet inventory exceeds the scan record limit")
 	}
-	n.pkg.Source = prefix + n.pkg.Source
-	result.Packages = append(result.Packages, n.pkg)
+	pkg := n.pkg
+	pkg.Source = prefix + pkg.Source
+	result.Packages = append(result.Packages, pkg)
 	return nil
 }

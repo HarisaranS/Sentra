@@ -198,3 +198,53 @@ func TestLegacyPythonZIPSourceDistribution(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedPythonEgg(t *testing.T) {
+	makeZip := func(name string, data []byte) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		writer := zip.NewWriter(&buf)
+		member, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := member.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	const eggPath = "vendor/demo-1.2.3-py3.12.egg"
+	metadata := []byte("Metadata-Version: 2.4\nName: demo\nVersion: 1.2.3\nLicense-Expression: MIT\n")
+	bundle := filepath.Join(t.TempDir(), "bundle.zip")
+	for _, tc := range []struct {
+		name, metadataPath string
+		wantErr            bool
+	}{
+		{"nested", "EGG-INFO/PKG-INFO", false},
+		{"missing manifest", "elsewhere/PKG-INFO", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			egg := makeZip(tc.metadataPath, metadata)
+			if err := os.WriteFile(bundle, makeZip(eggPath, egg), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Archive(context.Background(), bundle)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("missing egg manifest accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := Package{Ecosystem: "pypi", Name: "demo", Version: "1.2.3", License: "MIT", Source: eggPath + "!/EGG-INFO/PKG-INFO"}
+			if !slices.Equal(result.Packages, []Package{want}) {
+				t.Fatalf("want %+v, got %+v", want, result.Packages)
+			}
+		})
+	}
+}
