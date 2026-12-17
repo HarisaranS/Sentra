@@ -14,7 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var vmWorkspaceGlob = regexp.MustCompile(`^[A-Za-z0-9._@+*?^!()|\[\]-]+$`)
+var vmWorkspaceGlob = regexp.MustCompile(`^[A-Za-z0-9._@+*?^!():|\[\]-]+$`)
 
 type vmWorkspacePattern struct {
 	parts   []string
@@ -60,7 +60,7 @@ func readVMWorkspacePatterns(raw []byte) ([]vmWorkspacePattern, error) {
 					valid = false
 					break
 				}
-				if strings.ContainsAny(part, "()|") {
+				if strings.ContainsAny(part, "()|:") {
 					compiled, err := parsePNPMExtglob(part)
 					if err != nil {
 						valid = false
@@ -223,11 +223,14 @@ func vmWorkspaceMatches(compiled vmWorkspacePattern, names []string, prefix bool
 				}
 				continue
 			}
-			if strings.HasPrefix(name, ".") && !strings.HasPrefix(component, ".") {
+			atoms, isExtended := compiled.extglob[index]
+			explicitStart := strings.HasPrefix(component, ".") || strings.HasPrefix(component, "[") ||
+				(isExtended && len(atoms) > 0 && atoms[0].operator != 0)
+			if strings.HasPrefix(name, ".") && !explicitStart {
 				continue
 			}
 			matched, _ := path.Match(component, name)
-			if atoms, ok := compiled.extglob[index]; ok {
+			if isExtended {
 				matched = matchPNPMExtglob(atoms, name)
 			}
 			if matched {

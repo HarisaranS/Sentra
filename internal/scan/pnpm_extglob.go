@@ -3,11 +3,14 @@ package scan
 import (
 	"errors"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 )
 
 type pnpmGlobAtom struct {
 	pattern  string
+	class    *regexp.Regexp
 	operator byte
 	choices  [][]pnpmGlobAtom
 }
@@ -51,19 +54,26 @@ func parsePNPMExtglob(component string) ([]pnpmGlobAtom, error) {
 			end := index + 1
 			switch ch {
 			case '[':
-				close := strings.IndexByte(component[end:], ']')
-				if close < 0 {
-					return nil, errors.New("unclosed pnpm glob character class")
+				var err error
+				end, err = pnpmGlobClassEnd(component, end)
+				if err != nil {
+					return nil, err
 				}
-				end += close + 1
 			case '(':
 				return nil, errors.New("invalid pnpm extglob group")
 			}
 			pattern := component[index:end]
-			if _, err := path.Match(pattern, ""); err != nil {
+			atom := pnpmGlobAtom{pattern: pattern}
+			if ch == '[' && strings.Contains(pattern, "[:") {
+				class, err := regexp.Compile("^" + pattern + "$")
+				if err != nil {
+					return nil, err
+				}
+				atom.class = class
+			} else if _, err := path.Match(pattern, ""); err != nil {
 				return nil, err
 			}
-			atoms = append(atoms, pnpmGlobAtom{pattern: pattern})
+			atoms = append(atoms, atom)
 			index = end
 		}
 		return atoms, nil
@@ -76,6 +86,23 @@ func parsePNPMExtglob(component string) ([]pnpmGlobAtom, error) {
 		return nil, errors.New("invalid pnpm extglob delimiter")
 	}
 	return atoms, nil
+}
+
+func pnpmGlobClassEnd(component string, start int) (int, error) {
+	for index := start; index < len(component); index++ {
+		if strings.HasPrefix(component[index:], "[:") {
+			end := strings.Index(component[index+2:], ":]")
+			if end < 0 {
+				break
+			}
+			index += end + 3
+			continue
+		}
+		if component[index] == ']' {
+			return index + 1, nil
+		}
+	}
+	return 0, errors.New("unclosed pnpm glob character class")
 }
 
 func matchPNPMExtglob(atoms []pnpmGlobAtom, name string) bool {
@@ -113,6 +140,8 @@ func matchPNPMExtglob(atoms []pnpmGlobAtom, name string) bool {
 				for end := start; end <= len(name); end++ {
 					ends[end] = true
 				}
+			case start < len(name) && atom.class != nil:
+				ends[start+1] = atom.class.MatchString(name[start : start+1])
 			case start < len(name):
 				ends[start+1], _ = path.Match(atom.pattern, name[start:start+1])
 			}
@@ -127,8 +156,11 @@ func matchPNPMExtglob(atoms []pnpmGlobAtom, name string) bool {
 			one(start)
 			switch atom.operator {
 			case '!':
+				// pnpm treats the group as a negative lookahead from the
+				// current offset, even when another token follows it.
+				allowed := !slices.Contains(ends[start:], true)
 				for end := start; end <= len(name); end++ {
-					ends[end] = !ends[end]
+					ends[end] = allowed
 				}
 			case '?':
 				ends[start] = true

@@ -238,7 +238,7 @@ func TestImagePackagesAndLicensesFollowWhiteouts(t *testing.T) {
 		"app/node_modules/@scope/demo/package.json":                   []byte(`{"name":"@scope/demo","version":"2.0.1","license":"MIT"}`),
 		"app/node_modules/alias/package.json":                         []byte(`{"name":"other","version":"1.0.0"}`),
 		"var/lib/dpkg/status.d/example":                               []byte("Package: example\nArchitecture: amd64\nVersion: 1.2-3\n"),
-		workspace:                                                     []byte("packages: ['@(packages|services)/*', '!packages/@(excluded|legacy)']\n"),
+		workspace:                                                     []byte("packages: ['@(packages|services)/!(excluded|legacy)']\n"),
 		"workspace/packages/core/package.json":                        []byte(`{"name":"core"}`),
 		"workspace/packages/core/.npmrc":                              []byte("virtual-store-dir=store\n"),
 		installed:                                                     []byte(`{"name":"dep","version":"3.4.5"}`),

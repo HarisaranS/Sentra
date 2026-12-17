@@ -72,6 +72,12 @@ func TestPNPMWorkspaceExtglobOperators(t *testing.T) {
 		{"packages/@(web|+(ab|cd))", "packages/cdab", "packages/worker"},
 		{"!(legacy|test)", "web", "legacy"},
 		{"packages/!(*-test).js", "packages/web.js", "packages/web-test.js"},
+		{"packages/!(foo).js", "packages/bar.js", "packages/foobar.js"},
+		{"packages/@(.hidden|hidden)", "packages/.hidden", "packages/.other"},
+		{"packages/!(foo)*", "packages/.hidden", "packages/fooz"},
+		{"packages/[.a]*", "packages/.hidden", "packages/b"},
+		{"packages/[[:alpha:]][[:digit:]]", "packages/z2", "packages/zz"},
+		{"packages/!(legacy|test)", "packages/.hidden", "packages/legacy-next"},
 	} {
 		patterns, err := readVMWorkspacePatterns([]byte("packages: ['" + fixture.pattern + "']"))
 		if err != nil || len(patterns) != 1 || patterns[0].exclude {

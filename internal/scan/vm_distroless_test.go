@@ -49,7 +49,7 @@ func TestVMDistrolessInventory(t *testing.T) {
 	if err := os.MkdirAll(workspace, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, pnpmWorkspaceMarker), []byte("packages: ['@(packages|services)/**', '!**/@(excluded|legacy)']\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(workspace, pnpmWorkspaceMarker), []byte("packages: ['@(packages|services)/!(excluded|legacy)/**']\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "opt/team/releases/app/.npmrc"), []byte("virtual-store-dir=../../../../vendor/pnpm-store\n"), 0600); err != nil {

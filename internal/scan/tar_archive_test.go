@@ -172,7 +172,7 @@ func TestDistrolessRootFSAndArchives(t *testing.T) {
 		"node_modules/@fixture/pkg/package.json":                                  `{"name":"@fixture/pkg","version":"2.0.1","license":"MIT"}`,
 		"node_modules/unmatched/package.json":                                     `{"name":"other","version":"1.0.0"}`,
 		"node_modules/@fixture/pkg/data.txt":                                      "-----BEGIN PRIVATE KEY-----",
-		"opt/custom/pnpm-workspace.yaml":                                          "packages: ['@(packages|services)/*', '!packages/@(excluded|legacy)']\n",
+		"opt/custom/pnpm-workspace.yaml":                                          "packages: ['@(packages|services)/!(excluded|legacy)']\n",
 		"opt/custom/packages/member/package.json":                                 `{"name":"member"}`,
 		"opt/custom/packages/member/.npmrc":                                       "virtual-store-dir=deps\n",
 		"opt/custom/packages/member/deps/dep@1.2.3/node_modules/dep/package.json": `{"name":"dep","version":"1.2.3"}`,
