@@ -1,10 +1,20 @@
 package report
 
-import "sentra/internal/scan"
+import (
+	"slices"
+
+	"sentra/internal/scan"
+)
 
 func sbomNodes(result scan.Result) []scan.SBOMNode {
 	if graph := result.SBOMGraph(); graph != nil {
-		return graph.Components
+		nodes := slices.Clone(graph.Components)
+		for index, node := range nodes {
+			if node.PURL == "" && node.Package.Ecosystem != "" {
+				nodes[index].PURL = packageURL(node.Package)
+			}
+		}
+		return nodes
 	}
 	nodes := make([]scan.SBOMNode, 0, len(result.Packages))
 	seen := make(map[string]bool, len(result.Packages))

@@ -236,10 +236,8 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			return Result{}, err
 		}
 	}
-	if rootNPMLock != nil && !slices.ContainsFunc(result.Packages, func(pkg Package) bool {
-		return pkg.Source != rootNPMSource
-	}) {
-		result.sbomVEX = npmLockSBOM(rootNPMLock)
+	if rootNPMLock != nil {
+		result.sbomVEX = npmLockSBOM(rootNPMLock, rootNPMSource, result.Packages)
 	}
 	return result, nil
 }

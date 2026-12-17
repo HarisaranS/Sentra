@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -394,6 +396,84 @@ func TestOpenVEXNPMGeneratedSBOM(t *testing.T) {
 			for _, item := range *result.Vulnerabilities {
 				if (item.VEX != nil) != (item.Package.Version == "1.0.0") {
 					t.Fatalf("wrong installed version in product scope: %+v", item)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenVEXNPMWorkspaceMixedInventory(t *testing.T) {
+	root, fixtures := t.TempDir(), t.TempDir()
+	const lock = `{"lockfileVersion":3,"packages":{
+		"":{"name":"workspace-root","version":"2.0.0","workspaces":["packages/*","!packages/excluded"]},
+		"node_modules/@example/member":{"resolved":"packages/member","link":true},
+		"node_modules/excluded":{"resolved":"packages/excluded","link":true},
+		"node_modules/escape":{"resolved":"../outside","link":true},
+		"packages/member":{"name":"@example/member","version":"1.0.0","dependencies":{"demo":"1.0.0","used":"1.0.0"}},
+		"packages/excluded":{"version":"1.0.0","dependencies":{"excluded-dependency":"1.0.0"}},
+		"packages/member/node_modules/demo":{"version":"1.0.0"},
+		"node_modules/used":{"version":"1.0.0"},
+		"node_modules/excluded-dependency":{"version":"1.0.0"}
+	}}`
+	testFile(t, root, "package-lock.json", []byte(lock))
+	testFile(t, root, "requirements.txt", []byte("python-demo==1.0.0\n"))
+	// Even an identical npm version from a separate inventory must stay active.
+	other := filepath.Join(root, "other")
+	if err := os.Mkdir(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	testFile(t, other, "package-lock.json", []byte(`{"lockfileVersion":3,"packages":{"node_modules/demo":{"version":"1.0.0"}}}`))
+	db := testFile(t, fixtures, "db.json", []byte(`{"schema_version":1,"advisories":[
+		{"id":"CVE-TEST","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"CVE-TEST","ecosystem":"npm","package":"used","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"CVE-TEST","ecosystem":"npm","package":"excluded-dependency","affected_versions":["1.0.0"],"severity":"high"},
+		{"id":"CVE-TEST","ecosystem":"pypi","package":"python-demo","affected_versions":["1.0.0"],"severity":"high"}]}`))
+	vex := testFile(t, fixtures, "vex.json", []byte(`{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/workspace","author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"CVE-TEST"},"status":"fixed","products":[
+			{"@id":"pkg:npm/workspace-root@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"},{"@id":"pkg:npm/used@1.0.0"},{"@id":"pkg:npm/excluded-dependency@1.0.0"},{"@id":"pkg:pypi/python-demo@1.0.0"}]}]}]}`))
+	for _, format := range []string{"cyclonedx", "spdx"} {
+		t.Run(format, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(context.Background(), []string{"fs", "--format", format, root}, &stdout, &stderr); code != 0 {
+				t.Fatalf("filesystem scan exit %d: %s", code, &stderr)
+			}
+			bom := testFile(t, fixtures, format+".json", stdout.Bytes())
+			result, err := scan.SBOM(bom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			graph := result.SBOMGraph()
+			if graph == nil || graph.Subject.Package.Name != "workspace-root" {
+				t.Fatalf("workspace graph missing: %+v", graph)
+			}
+			names := map[string]string{graph.Subject.Ref: graph.Subject.Package.Name}
+			for _, node := range graph.Components {
+				names[node.Ref] = node.Package.Name
+			}
+			edges := make(map[[2]string]int)
+			for _, edge := range graph.Dependencies {
+				for _, target := range edge.DependsOn {
+					edges[[2]string{names[edge.Ref], names[target]}]++
+				}
+			}
+			if len(edges) != 3 || edges[[2]string{"workspace-root", "@example/member"}] != 1 ||
+				edges[[2]string{"@example/member", "demo"}] != 1 || edges[[2]string{"@example/member", "used"}] != 1 {
+				t.Fatalf("unexpected workspace relationships: %+v", edges)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			if code := run(context.Background(), []string{"sbom", "--format", "json", "--db", db, "--vex", vex, "--fail-on-vulnerability", bom}, &stdout, &stderr); code != 1 {
+				t.Fatalf("mixed inventory should retain active findings, got %d: %s", code, &stderr)
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 4 {
+				t.Fatalf("mixed inventory findings lost: %s", &stdout)
+			}
+			for _, item := range *result.Vulnerabilities {
+				if (item.VEX != nil) != (item.Package.Name == "used") {
+					t.Fatalf("assessment crossed workspace or inventory boundaries: %+v", item)
 				}
 			}
 		})

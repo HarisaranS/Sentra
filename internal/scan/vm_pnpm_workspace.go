@@ -29,12 +29,16 @@ func readVMWorkspacePatterns(raw []byte) ([]vmWorkspacePattern, error) {
 	if err := yaml.Unmarshal(raw, &workspace); err != nil {
 		return nil, errors.New("invalid pnpm workspace package patterns")
 	}
-	if len(workspace.Packages) > 128 {
+	return compileWorkspacePatterns(workspace.Packages)
+}
+
+func compileWorkspacePatterns(globs []string) ([]vmWorkspacePattern, error) {
+	if len(globs) > 128 {
 		return nil, errors.New("pnpm workspace exceeds the package pattern limit")
 	}
 	const maxExpandedPatterns = 256
 	var patterns []vmWorkspacePattern
-	for _, glob := range workspace.Packages {
+	for _, glob := range globs {
 		exclude := strings.HasPrefix(glob, "!") && !strings.HasPrefix(glob, "!(")
 		if exclude {
 			glob = strings.TrimPrefix(glob, "!")
