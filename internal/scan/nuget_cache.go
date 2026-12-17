@@ -64,24 +64,6 @@ func nugetCacheArchiveName(filename, id string) string {
 }
 
 func addNuGetCacheInventory(ctx context.Context, result *Result, metadata func(string) []byte, names []string) error {
-	var environment map[string]string
-	configured := make(map[string]bool)
-	for _, name := range names {
-		if !strings.EqualFold(path.Base(name), nugetConfigName) {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		setting := nugetConfigCacheSetting(metadata(name))
-		if strings.Contains(setting, "%") && environment == nil {
-			environment = parseNuGetGuestEnvironment(metadata(nugetGuestEnvironmentPath))
-		}
-		if root := resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(setting, environment)); root != "" {
-			configured[root] = true
-		}
-	}
-	discovered := make(map[string]bool)
 	installed := make(map[string]Package)
 	for _, name := range names {
 		if path.Base(name) == nugetCacheMarker {
@@ -103,13 +85,41 @@ func addNuGetCacheInventory(ctx context.Context, result *Result, metadata func(s
 		}
 		result.Packages = append(result.Packages, pkg)
 		installed[nugetCacheArchiveName(name, id)] = pkg
-		root := path.Dir(path.Dir(path.Dir(name)))
-		if configured[root] {
-			discovered[root] = true
-		}
 	}
 	if len(installed) != 0 {
 		result.Packages = deduplicateNuGetCachePackages(result.Packages, installed)
+	}
+	return reportConfiguredNuGetCacheRoots(ctx, result, installed, metadata, names)
+}
+
+func reportConfiguredNuGetCacheRoots(ctx context.Context, result *Result, installed map[string]Package,
+	metadata func(string) []byte, names []string) error {
+	if len(installed) == 0 {
+		return nil
+	}
+	var environment map[string]string
+	configured := make(map[string]bool)
+	for _, name := range names {
+		if !strings.EqualFold(path.Base(name), nugetConfigName) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		setting := nugetConfigCacheSetting(metadata(name))
+		if strings.Contains(setting, "%") && environment == nil {
+			environment = parseNuGetGuestEnvironment(metadata(nugetGuestEnvironmentPath))
+		}
+		if root := resolveVMConfigPath(path.Dir(name), expandNuGetGuestPath(setting, environment)); root != "" {
+			configured[root] = true
+		}
+	}
+	discovered := make(map[string]bool)
+	for _, pkg := range installed {
+		root := path.Dir(path.Dir(path.Dir(pkg.Source)))
+		if configured[root] {
+			discovered[root] = true
+		}
 	}
 	result.NuGetCacheRoots = slices.Sorted(maps.Keys(discovered))
 	return nil

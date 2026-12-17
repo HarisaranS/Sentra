@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -147,6 +148,11 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 			return fmt.Errorf("%q: %w", relative, err)
 		}
 		if !configurationOnly && !inventoryOS {
+			if !oversized && isNuGetCacheDiscoveryMetadata(relative) {
+				if err := osMetadata.store(relative, data); err != nil {
+					return err
+				}
+			}
 			id, version, installed, err := nugetCacheLocation(filename)
 			if err != nil {
 				return fmt.Errorf("inspect NuGet cache entry %q: %w", relative, err)
@@ -210,6 +216,10 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 	}
 	if len(installedNuGet) > 0 {
 		result.Packages = deduplicateNuGetCachePackages(result.Packages, installedNuGet)
+		if err := reportConfiguredNuGetCacheRoots(ctx, &result, installedNuGet,
+			func(name string) []byte { return osMetadata.files[name] }, slices.Sorted(maps.Keys(osMetadata.files))); err != nil {
+			return Result{}, err
+		}
 	}
 	return result, nil
 }

@@ -356,6 +356,13 @@ func TestNuGetExtractedCacheInventory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "NuGet.Config"), []byte(`<configuration><config><add key="globalPackagesFolder" value="%CACHE_ROOT%"/></config></configuration>`), 0600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("CACHE_ROOT", "/host-only")
+	result, err = Directory(ctx, root)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0] != expected ||
+		!slices.Equal(result.NuGetCacheRoots, []string{"cache"}) {
+		t.Fatalf("unexpected local cache discovery: %+v, %v", result, err)
+	}
+
 	result, err = RootFS(ctx, root)
 	if err != nil || len(result.Packages) != 1 || result.Packages[0] != expected || !slices.Equal(result.NuGetCacheRoots, []string{"cache"}) {
 		t.Fatalf("unexpected extracted inventory: %+v, %v", result.Packages, err)
