@@ -751,3 +751,56 @@ func TestELBRedirectAcrossTerraformPlanModules(t *testing.T) {
 		t.Fatalf("incorrect cross-module ARN resolution: %+v", result.Misconfigurations)
 	}
 }
+
+func TestALBListenerModuleOutputsAndIndexes(t *testing.T) {
+	root := t.TempDir()
+	fixtures := map[string]string{
+		"main.tf": `module "edge" { source = "./edge" }
+resource "aws_lb_listener_rule" "via_module" {
+ listener_arn = module.edge.http
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "bad_index" {
+ listener_arn = module.edge.absent
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "bad_key" {
+ listener_arn = module.edge.unknown
+ action { type = "forward" }
+}
+resource "aws_lb_listener_rule" "valid_key" {
+ listener_arn = module.edge.keyed
+ action { type = "forward" }
+}`,
+		"edge/listener.tf": `resource "aws_lb_listener" "counted" {
+ count = 2
+ protocol = "HTTP"
+}
+resource "aws_lb_listener" "named" {
+ for_each = { primary = "x" }
+ protocol = "HTTP"
+}
+output "http" { value = aws_lb_listener.counted[1].arn }
+output "absent" { value = aws_lb_listener.counted[2].arn }
+output "keyed" { value = aws_lb_listener.named["primary"].arn }
+output "unknown" { value = aws_lb_listener.named["missing"].arn }`,
+	}
+	for name, body := range fixtures {
+		filename := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Infrastructure(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Misconfigurations) != 2 ||
+		result.Misconfigurations[0].Pointer != "/resource/aws_lb_listener_rule/via_module/action" ||
+		result.Misconfigurations[1].Pointer != "/resource/aws_lb_listener_rule/valid_key/action" {
+		t.Fatalf("unexpected indexed listener scope: %+v", result.Misconfigurations)
+	}
+}

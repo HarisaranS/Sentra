@@ -63,6 +63,8 @@ func appendELBListenerFinding(result *Result, source, id, filename, pointer stri
 }
 
 type terraformRedirectIndex struct {
+	aliases   map[string]string
+	families  map[string]terraformListenerFamily
 	protocols map[string]json.RawMessage
 	rules     []terraformRedirectRule
 	overflow  bool
@@ -103,7 +105,7 @@ func (index *terraformRedirectIndex) finish(result *Result) error {
 		return errors.New("Terraform listeners exceed the scan record limit")
 	}
 	for _, rule := range index.rules {
-		if err := checkALBRedirect(result, "terraform", rule.filename, rule.pointer, 0, index.protocols[rule.listener], rule.actions, true); err != nil {
+		if err := checkALBRedirect(result, "terraform", rule.filename, rule.pointer, 0, index.resolveTerraform(rule.listener), rule.actions, true); err != nil {
 			return err
 		}
 	}
