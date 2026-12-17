@@ -264,3 +264,89 @@ func TestOpenVEXSBOMSubcomponents(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenVEXGeneratedSBOMRoundTrip(t *testing.T) {
+	root := t.TempDir()
+	db := testFile(t, root, "db.json", []byte(`{"schema_version":1,"advisories":[{"id":"CVE-TEST","ecosystem":"npm","package":"demo","affected_versions":["1.0.0"],"severity":"high"}]}`))
+	vex := testFile(t, root, "fixture.openvex.json", []byte(`{
+		"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://example.test/vex/roundtrip",
+		"author":"Fixture","timestamp":"2026-01-02T03:04:05Z","version":1,
+		"statements":[{"vulnerability":{"name":"CVE-TEST"},"status":"fixed","products":[
+			{"@id":"pkg:npm/app@2.0.0","subcomponents":[{"@id":"pkg:npm/demo@1.0.0"}]}]}]
+	}`))
+	const cdx = `{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"bom-ref":"app","purl":"pkg:npm/app@2.0.0"}},
+		"components":[{"bom-ref":"demo","purl":"pkg:npm/demo@1.0.0"},{"bom-ref":"wrapper","purl":"pkg:npm/wrapper@1.0.0"}%s],
+		"dependencies":[{"ref":"app","dependsOn":["wrapper"]},{"ref":"wrapper","dependsOn":["demo"]},{"ref":"demo","dependsOn":["wrapper"]}]}`
+	const spdx = "SPDXVersion: SPDX-2.3\nSPDXID: SPDXRef-DOCUMENT\n" +
+		"PackageName: app\nSPDXID: SPDXRef-App\nExternalRef: PACKAGE-MANAGER purl pkg:npm/app@2.0.0\n" +
+		"PackageName: demo\nSPDXID: SPDXRef-Demo\nExternalRef: PACKAGE-MANAGER purl pkg:npm/demo@1.0.0\n" +
+		"Relationship: SPDXRef-DOCUMENT DESCRIBES SPDXRef-App\nRelationship: SPDXRef-Demo DEPENDENCY_OF SPDXRef-App\n"
+	scanOutput := func(t *testing.T, input, format string, want int) []byte {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args := []string{"sbom", "--format", format, "--db", db, "--vex", vex, "--fail-on-vulnerability", input}
+		if code := run(context.Background(), args, &stdout, &stderr); code != want {
+			t.Fatalf("exit %d, want %d: %s", code, want, stderr.String())
+		}
+		return stdout.Bytes()
+	}
+	for _, test := range []struct {
+		name, input string
+		gate        int
+	}{
+		{"transitive dependency", fmt.Sprintf(cdx, ""), 0},
+		{"disconnected occurrence", fmt.Sprintf(cdx, `,{"bom-ref":"elsewhere","purl":"pkg:npm/demo@1.0.0"}`), 1},
+		{"SPDX tag-value subject", spdx, 0},
+	} {
+		for _, format := range []string{"cyclonedx", "spdx"} {
+			t.Run(test.name+"/"+format, func(t *testing.T) {
+				dir := t.TempDir()
+				source := testFile(t, dir, "source.sbom", []byte(test.input))
+				file := testFile(t, dir, "export.json", scanOutput(t, source, format, test.gate))
+				exported, err := scan.SBOM(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				graph := exported.SBOMGraph()
+				if graph == nil || graph.Subject.PURL != "pkg:npm/app@2.0.0" {
+					t.Fatalf("export lost its subject: %+v", graph)
+				}
+				labels := map[string]string{graph.Subject.Ref: graph.Subject.Package.Name}
+				for _, node := range graph.Components {
+					labels[node.Ref] = node.Package.Name
+				}
+				edges := make(map[[2]string]int)
+				for _, edge := range graph.Dependencies {
+					for _, target := range edge.DependsOn {
+						edges[[2]string{labels[edge.Ref], labels[target]}]++
+					}
+				}
+				if test.name == "SPDX tag-value subject" {
+					if len(edges) != 1 || edges[[2]string{"app", "demo"}] != 1 {
+						t.Fatalf("wrong SPDX relationships after export: %+v", edges)
+					}
+				} else {
+					if len(edges) != 3 || edges[[2]string{"app", "wrapper"}] != 1 ||
+						edges[[2]string{"wrapper", "demo"}] != 1 || edges[[2]string{"demo", "wrapper"}] != 1 {
+						t.Fatalf("export changed the dependency graph: %+v", edges)
+					}
+				}
+				report := scanOutput(t, file, "json", test.gate)
+				var result scan.Result
+				if err := json.Unmarshal(report, &result); err != nil {
+					t.Fatal(err)
+				}
+				if result.Vulnerabilities == nil || len(*result.Vulnerabilities) != 1 {
+					t.Fatalf("expected one finding after round trip: %s", report)
+				}
+				assessment := (*result.Vulnerabilities)[0].VEX
+				if test.gate == 0 && (assessment == nil || assessment.Product != "pkg:npm/app@2.0.0") {
+					t.Fatalf("parent scope lost after round trip: %s", report)
+				}
+				if test.gate == 1 && assessment != nil {
+					t.Fatalf("disconnected occurrence suppressed after round trip: %s", report)
+				}
+			})
+		}
+	}
+}

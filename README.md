@@ -733,6 +733,16 @@ Pass `--secret-rules rules.json` with a supported source, image, or archive targ
 {"rules":[{"id":"example-token","pattern":"DEMO_[A-Z0-9]{12}","path_pattern":"[.]env$"}]}
 ```
 
+## Export an SBOM with its dependency graph
+
+```sh
+sentra sbom --format cyclonedx vendor-bom.json > sentra-bom.json
+sentra sbom --db advisories.json --vex reviewed.openvex.json \
+  --fail-on-vulnerability sentra-bom.json
+```
+
+JSON SBOM exports in CycloneDX and SPDX retain a single declared subject, explicit relationships between local components, and separate component occurrences from a supported SBOM input. Exported references are local to the resulting document. Edges to missing components are omitted. The OpenVEX document remains an explicit input on the next scan. Sentra leaves the dependency graph empty when the input supplies only a package inventory.
+
 ## Import an OpenVEX assessment
 
 ```sh

@@ -41,14 +41,11 @@ func Write(w io.Writer, format string, result scan.Result) error {
 			Licenses   []map[string]map[string]string `json:"licenses,omitempty"`
 			Properties []map[string]string            `json:"properties"`
 		}
-		components := []component{}
-		seen := make(map[string]struct{})
-		for _, pkg := range result.Packages {
+		refs := make(map[string][]map[string]string)
+		componentFor := func(node scan.SBOMNode) component {
+			pkg := node.Package
 			key := componentRef(pkg)
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
+			refs[key] = append(refs[key], map[string]string{"ref": node.Ref})
 			group, name := "", pkg.Name
 			if strings.HasPrefix(name, "@") {
 				if scope, unscoped, ok := strings.Cut(name, "/"); ok {
@@ -60,7 +57,7 @@ func Write(w io.Writer, format string, result scan.Result) error {
 				componentType = "container"
 			}
 			item := component{
-				Ref: key, PURL: packageURL(pkg), Type: componentType, Group: group, Name: name, Version: pkg.Version,
+				Ref: node.Ref, PURL: node.PURL, Type: componentType, Group: group, Name: name, Version: pkg.Version,
 				Properties: []map[string]string{{"name": "sentra:package:ecosystem", "value": pkg.Ecosystem}},
 			}
 			if pkg.RPMModule != "" {
@@ -69,16 +66,31 @@ func Write(w io.Writer, format string, result scan.Result) error {
 			if pkg.License != "" {
 				item.Licenses = []map[string]map[string]string{{"license": {"name": pkg.License}}}
 			}
-			components = append(components, item)
+			return item
+		}
+		nodes := sbomNodes(result)
+		components := make([]component, 0, len(nodes))
+		for _, node := range nodes {
+			components = append(components, componentFor(node))
 		}
 		document := map[string]any{
 			"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1, "components": components,
+		}
+		if graph := result.SBOMGraph(); graph != nil {
+			document["metadata"] = map[string]any{"component": componentFor(graph.Subject)}
+			if len(graph.Dependencies) > 0 {
+				document["dependencies"] = graph.Dependencies
+			}
 		}
 		if result.Vulnerabilities != nil {
 			vulnerabilities := []map[string]any{}
 			seen := make(map[[2]string]bool)
 			for _, match := range *result.Vulnerabilities {
 				ref := componentRef(match.Package)
+				affected := refs[ref]
+				if len(affected) == 0 {
+					continue
+				}
 				key := [2]string{match.ID, ref}
 				if seen[key] {
 					continue
@@ -87,7 +99,7 @@ func Write(w io.Writer, format string, result scan.Result) error {
 				item := map[string]any{
 					"id":      match.ID,
 					"ratings": []map[string]string{{"severity": match.Severity}},
-					"affects": []map[string]string{{"ref": ref}},
+					"affects": affected,
 				}
 				if match.Fixed != "" {
 					item["recommendation"] = "Fixed version: " + match.Fixed

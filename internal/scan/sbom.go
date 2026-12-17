@@ -120,7 +120,7 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 		}
 		document.Components = append(document.Components, document.Metadata.Component.Components...)
 		var scope *sbomVEXScope
-		if document.Metadata.Component.Ref != "" && len(document.Dependencies) > 0 && evidence.ValidateUniqueJSON(raw) == nil {
+		if document.Metadata.Component.Ref != "" && evidence.ValidateUniqueJSON(raw) == nil {
 			scope = buildSBOMVEXScope(document.Metadata.Component, document.Components, document.Dependencies)
 		}
 		return document.Components, scope, nil

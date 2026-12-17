@@ -16,15 +16,19 @@ func writeSPDX(encoder *json.Encoder, result scan.Result) error {
 		return err
 	}
 	const documentID = "SPDXRef-DOCUMENT"
-	seen := make(map[string]bool)
 	packages := []map[string]any{}
 	relationships := []map[string]string{}
-	for _, pkg := range result.Packages {
-		id := "SPDXRef-Package-" + strings.TrimPrefix(componentRef(pkg), "sentra:")
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
+	nodeID := func(ref string) string {
+		return "SPDXRef-Package-" + strings.TrimPrefix(ref, "sentra:")
+	}
+	describe := func(id string) {
+		relationships = append(relationships, map[string]string{
+			"spdxElementId": documentID, "relationshipType": "DESCRIBES", "relatedSpdxElement": id,
+		})
+	}
+	writeNode := func(node scan.SBOMNode) {
+		pkg := node.Package
+		id := nodeID(node.Ref)
 		entry := map[string]any{
 			"SPDXID": id, "name": pkg.Name, "versionInfo": pkg.Version,
 			"downloadLocation": "NOASSERTION", "filesAnalyzed": false,
@@ -35,15 +39,30 @@ func writeSPDX(encoder *json.Encoder, result scan.Result) error {
 		if pkg.License != "" {
 			entry["licenseComments"] = "Unvalidated declared license metadata: " + pkg.License
 		}
-		if purl := packageURL(pkg); purl != "" {
+		if purl := node.PURL; purl != "" && (result.SBOMGraph() == nil || pkg.RPMModule == "") {
 			entry["externalRefs"] = []map[string]string{{
 				"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": purl,
 			}}
 		}
 		packages = append(packages, entry)
-		relationships = append(relationships, map[string]string{
-			"spdxElementId": documentID, "relationshipType": "DESCRIBES", "relatedSpdxElement": id,
-		})
+	}
+	graph := result.SBOMGraph()
+	for _, node := range sbomNodes(result) {
+		writeNode(node)
+		if graph == nil {
+			describe(nodeID(node.Ref))
+		}
+	}
+	if graph != nil {
+		writeNode(graph.Subject)
+		describe(nodeID(graph.Subject.Ref))
+		for _, dependency := range graph.Dependencies {
+			for _, target := range dependency.DependsOn {
+				relationships = append(relationships, map[string]string{
+					"spdxElementId": nodeID(dependency.Ref), "relationshipType": "DEPENDS_ON", "relatedSpdxElement": nodeID(target),
+				})
+			}
+		}
 	}
 	return encoder.Encode(map[string]any{
 		"SPDXID": documentID, "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0",

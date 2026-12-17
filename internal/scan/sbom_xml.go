@@ -166,7 +166,7 @@ func xmlSBOMComponents(raw []byte) ([]bomComponent, *sbomVEXScope, error) {
 		return nil, nil, errors.New("incomplete CycloneDX XML document")
 	}
 	var vexScope *sbomVEXScope
-	if scopeValid && len(dependencies) > 0 {
+	if scopeValid && product.Ref != "" {
 		vexScope = buildSBOMVEXScope(product, components, dependencies)
 	}
 	return components, vexScope, nil

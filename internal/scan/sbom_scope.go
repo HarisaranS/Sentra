@@ -1,13 +1,43 @@
 package scan
 
-import "slices"
+import (
+	"slices"
+	"strconv"
+	"strings"
+)
 
 type bomDependency struct {
 	Ref       string   `json:"ref"`
 	DependsOn []string `json:"dependsOn"`
 }
 
+// SBOMGraph carries component occurrences and the relationships declared by the source SBOM.
+type SBOMGraph struct {
+	Subject      SBOMNode
+	Components   []SBOMNode
+	Dependencies []SBOMDependency
+}
+
+type SBOMNode struct {
+	Ref     string
+	Package Package
+	PURL    string
+}
+
+type SBOMDependency struct {
+	Ref       string   `json:"ref"`
+	DependsOn []string `json:"dependsOn"`
+}
+
+func (result Result) SBOMGraph() *SBOMGraph {
+	if result.sbomVEX == nil {
+		return nil
+	}
+	return &result.sbomVEX.graph
+}
+
 type sbomVEXScope struct {
+	graph        SBOMGraph
 	parent       Package
 	dependencies map[Package]bool
 }
@@ -18,10 +48,14 @@ func buildSBOMVEXScope(root bomComponent, inventory []bomComponent, dependencies
 	parent, ok := sbomVEXIdentity(root)
 	rootPackage, identified := root.identity()
 	rootPackage.License = ""
-	if !ok || !identified || parent != rootPackage || root.Ref == "" || len(dependencies) > maxResultRecords {
+	if root.Ref == "" || len(dependencies) > maxResultRecords {
 		return nil
 	}
-	known := map[string]bool{root.Ref: true}
+	if !ok || !identified || parent != rootPackage {
+		parent = Package{}
+	}
+	graph := SBOMGraph{Subject: exportSBOMNode(root, "sentra-graph-0")}
+	known := map[string]string{root.Ref: graph.Subject.Ref}
 	// Keep separate occurrences even when the inventory later deduplicates
 	// them into a single package finding.
 	occurrences := make(map[Package][]string)
@@ -32,11 +66,13 @@ func buildSBOMVEXScope(root bomComponent, inventory []bomComponent, dependencies
 		}
 		node := pending[len(pending)-1]
 		pending = append(pending[:len(pending)-1], node.Components...)
+		exported := exportSBOMNode(node, "sentra-graph-"+strconv.Itoa(records+1))
+		graph.Components = append(graph.Components, exported)
 		if node.Ref != "" {
-			if known[node.Ref] {
+			if known[node.Ref] != "" {
 				return nil
 			}
-			known[node.Ref] = true
+			known[node.Ref] = exported.Ref
 		}
 		if pkg, ok := node.identity(); ok {
 			pkg.License = ""
@@ -59,24 +95,54 @@ func buildSBOMVEXScope(root bomComponent, inventory []bomComponent, dependencies
 		}
 		remaining -= len(dependency.DependsOn)
 		edges[dependency.Ref] = dependency.DependsOn
+		if ref := known[dependency.Ref]; ref != "" {
+			edge := SBOMDependency{Ref: ref, DependsOn: []string{}}
+			for _, child := range dependency.DependsOn {
+				if target := known[child]; target != "" {
+					edge.DependsOn = append(edge.DependsOn, target)
+				}
+			}
+			slices.Sort(edge.DependsOn)
+			edge.DependsOn = slices.Compact(edge.DependsOn)
+			graph.Dependencies = append(graph.Dependencies, edge)
+		}
 	}
 	visited := map[string]bool{root.Ref: true}
 	queue := []string{root.Ref}
 	for cursor := 0; cursor < len(queue); cursor++ {
 		for _, child := range edges[queue[cursor]] {
-			if known[child] && !visited[child] {
+			if known[child] != "" && !visited[child] {
 				visited[child] = true
 				queue = append(queue, child)
 			}
 		}
 	}
-	scope := &sbomVEXScope{parent: parent, dependencies: make(map[Package]bool)}
+	slices.SortFunc(graph.Dependencies, func(a, b SBOMDependency) int { return strings.Compare(a.Ref, b.Ref) })
+	scope := &sbomVEXScope{parent: parent, dependencies: make(map[Package]bool), graph: graph}
 	for pkg, refs := range occurrences {
 		if pkg != parent && !slices.ContainsFunc(refs, func(ref string) bool { return !visited[ref] }) {
 			scope.dependencies[pkg] = true
 		}
 	}
 	return scope
+}
+
+func exportSBOMNode(component bomComponent, ref string) SBOMNode {
+	pkg, ok := component.identity()
+	purl := component.PURL
+	if !ok {
+		pkg = Package{Name: component.Name, Version: component.Version}
+		// Keep unrecognized components as graph vertices. Avoid exporting
+		// rejected package identifiers that another format could reinterpret.
+		purl = ""
+	}
+	if pkg.Name == "" {
+		pkg.Name = component.Ref
+		if pkg.Name == "" {
+			pkg.Name = ref
+		}
+	}
+	return SBOMNode{Ref: ref, Package: pkg, PURL: purl}
 }
 
 func sbomVEXIdentity(component bomComponent) (Package, bool) {
