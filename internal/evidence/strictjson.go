@@ -8,7 +8,8 @@ import (
 	"strings"
 )
 
-func validateUniqueJSON(data []byte) error {
+// ValidateUniqueJSON rejects duplicate object members and trailing documents.
+func ValidateUniqueJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if err := validateJSONValue(decoder, 0); err != nil {

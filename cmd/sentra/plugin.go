@@ -58,7 +58,7 @@ func pluginInputs(report scan.Result) [4]uint64 {
 	value := [4]uint64{uint64(len(report.Findings))}
 	if report.Vulnerabilities != nil {
 		for _, item := range *report.Vulnerabilities {
-			if item.Waiver == nil {
+			if item.Waiver == nil && !item.VEX.Suppresses() {
 				value[1]++
 				value[3] = max(value[3], uint64(min(100, max(0, item.Risk.Score))))
 			}

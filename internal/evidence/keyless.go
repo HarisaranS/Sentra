@@ -75,7 +75,7 @@ func verifyKeylessBlob(ctx context.Context, artifactPath, digest string, policy 
 			return VerifiedRelease{}, err
 		}
 		raw, err := readBounded(proof.file, 8<<20)
-		if err != nil || validateUniqueJSON(raw) != nil {
+		if err != nil || ValidateUniqueJSON(raw) != nil {
 			return VerifiedRelease{}, errors.New("invalid local Sigstore bundle")
 		}
 		var bundle sigstoreBundle
@@ -141,7 +141,7 @@ func VerifyRegistryImage(ctx context.Context, reference string, policy ReleasePo
 			break
 		}
 		var dsse envelope
-		if validateUniqueJSON(proof) != nil || json.Unmarshal(proof, &dsse) != nil || dsse.PayloadType != payloadType {
+		if ValidateUniqueJSON(proof) != nil || json.Unmarshal(proof, &dsse) != nil || dsse.PayloadType != payloadType {
 			return VerifiedImage{}, errors.New("expected verified in-toto DSSE envelopes from Cosign")
 		}
 		release, err := checkSLSA(dsse.Payload, digest, policy)

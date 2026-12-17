@@ -104,7 +104,7 @@ func (result Result) HasUnwaivedVulnerabilities() bool {
 		return false
 	}
 	for _, item := range *result.Vulnerabilities {
-		if item.Waiver == nil {
+		if item.Waiver == nil && !item.VEX.Suppresses() {
 			return true
 		}
 	}

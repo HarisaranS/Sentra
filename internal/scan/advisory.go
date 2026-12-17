@@ -21,15 +21,16 @@ import (
 const maxAdvisoryBytes = 1536 << 20
 
 type Vulnerability struct {
-	ID             string        `json:"id"`
-	Package        Package       `json:"package"`
-	Severity       string        `json:"severity"`
-	Fixed          string        `json:"fixed_version,omitempty"`
-	Risk           Risk          `json:"risk"`
-	Waiver         *Waiver       `json:"waiver,omitempty"`
-	Reachability   *Reachability `json:"reachability,omitempty"`
-	PythonSymbols  []string      `json:"python_symbols,omitempty"`
-	RHELProductCPE string        `json:"rhel_product_cpe,omitempty"`
+	VEX            *VEXAssessment `json:"vex,omitempty"`
+	ID             string         `json:"id"`
+	Package        Package        `json:"package"`
+	Severity       string         `json:"severity"`
+	Fixed          string         `json:"fixed_version,omitempty"`
+	Risk           Risk           `json:"risk"`
+	Waiver         *Waiver        `json:"waiver,omitempty"`
+	Reachability   *Reachability  `json:"reachability,omitempty"`
+	PythonSymbols  []string       `json:"python_symbols,omitempty"`
+	RHELProductCPE string         `json:"rhel_product_cpe,omitempty"`
 }
 
 type AdvisoryOptions struct {

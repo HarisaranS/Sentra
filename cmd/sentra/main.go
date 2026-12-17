@@ -166,6 +166,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	pluginAttestation := flags.String("plugin-attestation", "", "DSSE attestation for the plugin catalog")
 	regoPolicy := flags.String("rego-policy", "", "evaluate local Rego data.sentra.allow against the final scan report")
 	opaExecutable := flags.String("opa", "", "absolute path to a trusted OPA v1 executable")
+	vexFile := flags.String("vex", "", "apply a trusted local OpenVEX v0.2.0 document")
 	ignoreFile := flags.String("ignore-file", "", "exclude exact finding IDs using an explicit local file")
 	waivers := flags.String("waivers", "", "apply time-limited local waivers to vulnerability and configuration gates")
 	failOnMisconfiguration := flags.Bool("fail-on-misconfig", false, "exit with status 1 if a misconfiguration is found")
@@ -212,6 +213,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 	if args[0] == "changes" && (from == "" || to == "") {
 		fmt.Fprintln(stderr, "The changes command requires a base commit and a target commit.")
+		return 2
+	}
+	if *vexFile != "" && *db == "" {
+		fmt.Fprintln(stderr, "OpenVEX import requires --db.")
 		return 2
 	}
 	if *dbMaxAge < 0 || (*db == "" && *dbMaxAge > 0) {
@@ -334,6 +339,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if err == nil && runtimeFile.Path != "" {
 		err = scan.ApplyRuntimeObservation(&result, runtimeFile)
+	}
+	if err == nil && *vexFile != "" {
+		err = scan.ApplyOpenVEX(&result, *vexFile)
 	}
 	if err == nil && *ignoreFile != "" {
 		err = scan.ApplyIgnoreFile(&result, *ignoreFile)

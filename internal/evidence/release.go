@@ -161,7 +161,7 @@ func checkSLSA(payload []byte, hexDigest string, policy ReleasePolicy) (Verified
 		return VerifiedRelease{}, errors.New("release policy requires a builder, build type, source URI and exact source digest")
 	}
 	var provenance slsaStatement
-	if validateUniqueJSON(payload) != nil || json.Unmarshal(payload, &provenance) != nil ||
+	if ValidateUniqueJSON(payload) != nil || json.Unmarshal(payload, &provenance) != nil ||
 		(provenance.Type != statementType && provenance.Type != "https://in-toto.io/Statement/v0.1") ||
 		provenance.PredicateType != slsaV1 {
 		return VerifiedRelease{}, errors.New("expected an in-toto statement with SLSA build provenance v1")
@@ -217,7 +217,7 @@ func readBundle(filename string) (sigstoreBundle, error) {
 		return sigstoreBundle{}, err
 	}
 	var bundle sigstoreBundle
-	if validateUniqueJSON(data) != nil || json.Unmarshal(data, &bundle) != nil || bundle.Verification.PublicKey == nil ||
+	if ValidateUniqueJSON(data) != nil || json.Unmarshal(data, &bundle) != nil || bundle.Verification.PublicKey == nil ||
 		len(bundle.Verification.Certificate) != 0 || len(bundle.Verification.Chain) != 0 {
 		return sigstoreBundle{}, errors.New("expected a public-key Sigstore bundle")
 	}
@@ -270,7 +270,7 @@ func ReadReleasePolicy(filename string) (ReleasePolicy, error) {
 	var policy ReleasePolicy
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
-	if validateUniqueJSON(data) != nil || decoder.Decode(&policy) != nil || decoder.Decode(new(any)) != io.EOF || (policy.Key == "") == (policy.Keyless == nil) {
+	if ValidateUniqueJSON(data) != nil || decoder.Decode(&policy) != nil || decoder.Decode(new(any)) != io.EOF || (policy.Key == "") == (policy.Keyless == nil) {
 		return ReleasePolicy{}, errors.New("invalid release policy")
 	}
 	directory := filepath.Dir(filename)

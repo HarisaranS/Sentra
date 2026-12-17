@@ -731,6 +731,16 @@ Pass `--secret-rules rules.json` with a supported source, image, or archive targ
 {"rules":[{"id":"example-token","pattern":"DEMO_[A-Z0-9]{12}","path_pattern":"[.]env$"}]}
 ```
 
+## Import an OpenVEX assessment
+
+```sh
+sentra fs --db advisories.json --vex reviewed.openvex.json --fail-on-vulnerability --format json ./project
+```
+
+Use `--vex` to explicitly trust a local OpenVEX v0.2.0 JSON document. Sentra reads it offline and matches vulnerability names or aliases against existing advisory matches. Scope is limited to direct, versioned Package URLs, including scoped OS package identities and immutable OCI repository digests. Subcomponent statements, product hashes, mutable OCI tags, subpaths, and unsupported Package URL qualifiers are outside this matching scope.
+
+`fixed` and justified `not_affected` take the match out of the built-in vulnerability gate and WASM vulnerability counts. Findings and their VEX evidence remain in the report. Custom Rego policies can inspect `vex.status` when deciding whether to allow a report. Conflicting statuses for the same supported package identity and vulnerability make the scan fail. A VEX assessment can change whether CI blocks a build, so pass only documents you trust for the scanned products.
+
 ## Exclude findings with a local ignore file
 
 Pass `--ignore-file /path/to/sentra.ignore` with a scan command. Use one finding kind and exact, case-sensitive ID per line. Blank lines and comments beginning with `#` are allowed. Entries apply across the scan target. Sentra reads this file only when explicitly requested.

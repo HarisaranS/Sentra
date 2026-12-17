@@ -92,6 +92,10 @@ func Write(w io.Writer, format string, result scan.Result) error {
 				if match.Fixed != "" {
 					item["recommendation"] = "Fixed version: " + match.Fixed
 				}
+				if match.VEX != nil {
+					states := map[string]string{"not_affected": "not_affected", "fixed": "resolved", "affected": "exploitable", "under_investigation": "in_triage"}
+					item["analysis"] = map[string]string{"state": states[match.VEX.Status], "detail": vexLabel(match.VEX)}
+				}
 				vulnerabilities = append(vulnerabilities, item)
 			}
 			document["vulnerabilities"] = vulnerabilities
@@ -151,6 +155,14 @@ func Write(w io.Writer, format string, result scan.Result) error {
 					}}},
 				}
 				markSuppression(item, match.Waiver)
+				if match.VEX != nil {
+					detail := vexLabel(match.VEX)
+					item["message"] = map[string]string{"text": fmt.Sprintf("%s %s matched %s. %s", match.Package.Name, match.Package.Version, match.ID, detail)}
+					item["properties"] = map[string]any{"vex": match.VEX}
+					if match.VEX.Suppresses() && match.Waiver == nil {
+						item["suppressions"] = []map[string]string{{"kind": "external", "status": "accepted", "justification": detail}}
+					}
+				}
 				results = append(results, item)
 			}
 		}
@@ -212,7 +224,7 @@ func Write(w io.Writer, format string, result scan.Result) error {
 				return err
 			}
 			for _, match := range *result.Vulnerabilities {
-				if _, err := fmt.Fprintf(w, "%s\t%s\trisk %d (%s)\t%q %q\t%q%s\n", match.ID, match.Severity, match.Risk.Score, match.Risk.Tier, match.Package.Name, match.Package.Version, match.Package.Source, waiverLabel(match.Waiver)+reachabilityLabel(match.Reachability)); err != nil {
+				if _, err := fmt.Fprintf(w, "%s\t%s\trisk %d (%s)\t%q %q\t%q%s\n", match.ID, match.Severity, match.Risk.Score, match.Risk.Tier, match.Package.Name, match.Package.Version, match.Package.Source, waiverLabel(match.Waiver)+reachabilityLabel(match.Reachability)+vexLabel(match.VEX)); err != nil {
 					return err
 				}
 			}
@@ -341,6 +353,13 @@ func waiverLabel(waiver *scan.Waiver) string {
 		return ""
 	}
 	return " (waived: " + waiver.ID + ")"
+}
+
+func vexLabel(assessment *scan.VEXAssessment) string {
+	if assessment == nil {
+		return ""
+	}
+	return fmt.Sprintf(" (OpenVEX %s from %q)", assessment.Status, assessment.Document)
 }
 
 func reachabilityLabel(reachability *scan.Reachability) string {

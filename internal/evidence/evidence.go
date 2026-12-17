@@ -149,14 +149,14 @@ func VerifyReportEnvelope(digest string, encoded []byte, key ed25519.PublicKey) 
 		return errors.New("invalid Ed25519 report key")
 	}
 	var signed envelope
-	if validateUniqueJSON(encoded) != nil || json.Unmarshal(encoded, &signed) != nil || signed.PayloadType != payloadType || len(signed.Signatures) != 1 {
+	if ValidateUniqueJSON(encoded) != nil || json.Unmarshal(encoded, &signed) != nil || signed.PayloadType != payloadType || len(signed.Signatures) != 1 {
 		return errors.New("invalid Sentra DSSE envelope")
 	}
 	if !ed25519.Verify(key, pae(signed.Payload), signed.Signatures[0].Value) {
 		return errors.New("attestation signature verification failed")
 	}
 	var body statement
-	if validateUniqueJSON(signed.Payload) != nil || json.Unmarshal(signed.Payload, &body) != nil || body.Type != statementType ||
+	if ValidateUniqueJSON(signed.Payload) != nil || json.Unmarshal(signed.Payload, &body) != nil || body.Type != statementType ||
 		body.PredicateType != predicateType || len(body.Subject) != 1 || body.Predicate.SignedAt.IsZero() {
 		return errors.New("invalid Sentra in-toto statement")
 	}
