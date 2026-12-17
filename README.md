@@ -794,4 +794,6 @@ The [VS Code extension](sdk/vscode/README.md) runs an installed Sentra binary on
 
 ## Product status
 
+See the [blueprint verification matrix](BLUEPRINT-VERIFICATION.md) for implemented areas and remaining release checks.
+
 Sentra provides offline scanning, supply-chain verification, runtime collection, project-scoped inventory, tenant governance, CI remediation and ticket publication, a self-hosted chart, source SDKs, and a self-hosted marketplace with operator-managed publisher enrollment and signed release distribution. The blueprint still includes full scanner and artifact parity, broader privileged eBPF deployment validation, additional compliance frameworks, remote provider interoperability testing, production Kubernetes rollout validation, hosted operations, marketplace rollout in a managed production environment, and IDE validation beyond the VS Code adapter.

@@ -25,8 +25,8 @@ func evaluateRego(ctx context.Context, executable, module string, report any) (b
 	if !filepath.IsAbs(executable) || filepath.Ext(module) != ".rego" {
 		return false, errors.New("Rego requires an absolute path to trusted OPA and a .rego policy file")
 	}
-	info, err := os.Stat(module)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+	policy, err := readPublisherFile(module, 1<<20, false)
+	if err != nil {
 		return false, errors.New("Rego policy must be a regular file at most 1 MiB")
 	}
 	input, err := json.Marshal(report)
@@ -82,8 +82,12 @@ func evaluateRego(ctx context.Context, executable, module string, report any) (b
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		return false, err
 	}
+	policyPath := filepath.Join(dir, "policy.rego")
+	if err := os.WriteFile(policyPath, policy, 0600); err != nil {
+		return false, err
+	}
 	raw, err = run(input, "eval", "--format=raw", "--stdin-input", "--strict-builtin-errors",
-		"--capabilities", path, "--data", module, "data.sentra.allow")
+		"--capabilities", path, "--data", policyPath, "data.sentra.allow")
 	if err != nil {
 		return false, err
 	}
