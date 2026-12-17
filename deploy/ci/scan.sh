@@ -8,7 +8,7 @@ report=${SENTRA_REPORT:-sentra-report.json}
 gate=${SENTRA_BLOCK_FINDINGS:-true}
 
 case "$mode" in
-    fs|repo|rootfs|iac|kubernetes|image|archive|rpm|vm|mobile|sbom) ;;
+    fs|repo|staged|changes|rootfs|iac|kubernetes|image|archive|rpm|vm|mobile|sbom) ;;
     *) printf '%s\n' "Invalid Sentra CI scan mode." >&2; exit 2 ;;
 esac
 case "$gate" in
@@ -25,6 +25,19 @@ case "$binary" in
 esac
 
 set -- "$mode" --format json
+if [ "$mode" = changes ]; then
+    if [ -z "${SENTRA_GIT_FROM:-}" ]; then
+        printf '%s\n' "Changes mode requires SENTRA_GIT_FROM." >&2
+        exit 2
+    fi
+    set -- "$@" --from "$SENTRA_GIT_FROM" --to "${SENTRA_GIT_TO:-HEAD}"
+fi
+if [ -n "${SENTRA_IGNORE_FILE:-}" ]; then
+    set -- "$@" --ignore-file "$SENTRA_IGNORE_FILE"
+fi
+if [ -n "${SENTRA_WAIVERS:-}" ]; then
+    set -- "$@" --waivers "$SENTRA_WAIVERS"
+fi
 if [ "$gate" = true ]; then
     set -- "$@" --fail-on-secret --fail-on-misconfig
 fi

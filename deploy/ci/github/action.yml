@@ -10,6 +10,18 @@ inputs:
   mode:
     description: Sentra scan mode
     default: fs
+  git-from:
+    description: Base commit for changes mode
+    default: ''
+  git-to:
+    description: Target commit for changes mode
+    default: HEAD
+  ignore-file:
+    description: Trusted local finding exclusion file
+    default: ''
+  waivers:
+    description: Trusted local time-limited waiver file
+    default: ''
   report:
     description: JSON output path
     default: sentra-report.json
@@ -39,6 +51,10 @@ runs:
         SENTRA_BINARY: ${{ inputs.binary }}
         SENTRA_TARGET: ${{ inputs.target }}
         SENTRA_SCAN_MODE: ${{ inputs.mode }}
+        SENTRA_GIT_FROM: ${{ inputs['git-from'] }}
+        SENTRA_GIT_TO: ${{ inputs['git-to'] }}
+        SENTRA_IGNORE_FILE: ${{ inputs['ignore-file'] }}
+        SENTRA_WAIVERS: ${{ inputs.waivers }}
         SENTRA_REPORT: ${{ inputs.report }}
         SENTRA_DB: ${{ inputs.db }}
         SENTRA_DB_TRUST: ${{ inputs['db-trust'] }}

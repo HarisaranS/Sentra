@@ -782,6 +782,8 @@ SENTRA_BINARY=./sentra SENTRA_TARGET=./project SENTRA_REPORT=sentra-report.json 
 
 Set the GitHub Action’s `vex` input or the GitLab job’s `SENTRA_VEX` variable to apply a trusted OpenVEX document. Supply a local advisory snapshot through `db` or `SENTRA_DB` as well.
 
+Use mode `staged` to scan the Git index or `changes` to scan a commit range. Changes mode requires `git-from` or `SENTRA_GIT_FROM`. The target commit defaults to `HEAD` and can be set with `git-to` or `SENTRA_GIT_TO`. Supply trusted exceptions through `ignore-file` and `waivers` in GitHub Actions or `SENTRA_IGNORE_FILE` and `SENTRA_WAIVERS` in GitLab.
+
 The runner writes a JSON report for both clean scans and policy violations. Findings fail CI by default. Set `SENTRA_BLOCK_FINDINGS=false` to collect the report without a findings gate.
 
 ## Scan from VS Code
