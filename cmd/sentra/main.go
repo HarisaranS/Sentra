@@ -166,6 +166,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	pluginAttestation := flags.String("plugin-attestation", "", "DSSE attestation for the plugin catalog")
 	regoPolicy := flags.String("rego-policy", "", "evaluate local Rego data.sentra.allow against the final scan report")
 	opaExecutable := flags.String("opa", "", "absolute path to a trusted OPA v1 executable")
+	ignoreFile := flags.String("ignore-file", "", "exclude exact finding IDs using an explicit local file")
 	waivers := flags.String("waivers", "", "apply time-limited local waivers to vulnerability and configuration gates")
 	failOnMisconfiguration := flags.Bool("fail-on-misconfig", false, "exit with status 1 if a misconfiguration is found")
 	failOnSecret := flags.Bool("fail-on-secret", false, "exit with status 1 if a potential secret is found")
@@ -333,6 +334,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if err == nil && runtimeFile.Path != "" {
 		err = scan.ApplyRuntimeObservation(&result, runtimeFile)
+	}
+	if err == nil && *ignoreFile != "" {
+		err = scan.ApplyIgnoreFile(&result, *ignoreFile)
 	}
 	if err == nil && *waivers != "" {
 		err = scan.ApplyWaivers(&result, *waivers, time.Now())

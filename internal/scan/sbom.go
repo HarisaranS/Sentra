@@ -47,7 +47,7 @@ func SBOM(filename string) (Result, error) {
 	seen := make(map[struct {
 		packageVersion
 		architecture, module string
-	}]bool)
+	}]int)
 	pending := components
 	for len(pending) > 0 {
 		current := pending[len(pending)-1]
@@ -62,12 +62,22 @@ func SBOM(filename string) (Result, error) {
 			packageVersion
 			architecture, module string
 		}{packageVersion{pkg.Ecosystem, pkg.Name, pkg.Version}, pkg.Architecture, pkg.RPMModule}
-		if seen[key] {
+		if index, exists := seen[key]; exists {
+			if result.Packages[index].License == "" {
+				result.Packages[index].License = pkg.License
+			} else if pkg.License != "" && result.Packages[index].License != pkg.License {
+				result.Packages[index].License = "NOASSERTION"
+			}
 			continue
 		}
-		seen[key] = true
+		seen[key] = len(result.Packages)
 		pkg.Source = filepath.Base(filename)
 		result.Packages = append(result.Packages, pkg)
+	}
+	for index := range result.Packages {
+		if result.Packages[index].License == "NOASSERTION" {
+			result.Packages[index].License = ""
+		}
 	}
 	return result, nil
 }
@@ -79,7 +89,8 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
 		Components  []bomComponent `json:"components"`
 		SPDXVersion string         `json:"spdxVersion"`
 		Packages    []struct {
-			Refs []struct {
+			LicenseDeclared string `json:"licenseDeclared"`
+			Refs            []struct {
 				Category string `json:"referenceCategory"`
 				Type     string `json:"referenceType"`
 				Locator  string `json:"referenceLocator"`
@@ -99,7 +110,7 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
 	case document.Format == "" && (document.SPDXVersion == "SPDX-2.2" || document.SPDXVersion == "SPDX-2.3"):
 		document.Components = make([]bomComponent, 0, len(document.Packages))
 		for _, pkg := range document.Packages {
-			var identity spdxPackageIdentity
+			identity := spdxPackageIdentity{license: pkg.LicenseDeclared}
 			for _, ref := range pkg.Refs {
 				if ref.Category == "PACKAGE-MANAGER" && ref.Type == "purl" {
 					identity.add(ref.Locator)
@@ -115,6 +126,7 @@ func jsonSBOMComponents(raw []byte) ([]bomComponent, error) {
 
 type spdxPackageIdentity struct {
 	purl       string
+	license    string
 	pkg        Package
 	conflicted bool
 }
@@ -138,7 +150,7 @@ func (identity spdxPackageIdentity) component() bomComponent {
 	if identity.conflicted {
 		return bomComponent{}
 	}
-	return bomComponent{PURL: identity.purl}
+	return bomComponent{PURL: identity.purl, declaredLicense: identity.license}
 }
 
 func spdxTagComponents(raw []byte) ([]bomComponent, error) {
@@ -182,6 +194,10 @@ func spdxTagComponents(raw []byte) ([]bomComponent, error) {
 			}
 			identity = spdxPackageIdentity{}
 			inPackage = string(tag) == "PackageName"
+		case "PackageLicenseDeclared":
+			if inPackage {
+				identity.license = string(value)
+			}
 		case "ExternalRef":
 			if inPackage {
 				fields := bytes.Fields(value)
@@ -204,12 +220,48 @@ func spdxTagComponents(raw []byte) ([]bomComponent, error) {
 }
 
 type bomComponent struct {
-	Name       string         `json:"name"`
-	Group      string         `json:"group"`
-	Version    string         `json:"version"`
-	PURL       string         `json:"purl"`
-	Components []bomComponent `json:"components"`
-	Properties []bomProperty  `json:"properties"`
+	Name            string             `json:"name"`
+	Group           string             `json:"group"`
+	Version         string             `json:"version"`
+	PURL            string             `json:"purl"`
+	Components      []bomComponent     `json:"components"`
+	Properties      []bomProperty      `json:"properties"`
+	Licenses        []bomLicenseChoice `json:"licenses"`
+	declaredLicense string
+}
+
+type bomLicenseChoice struct {
+	Expression string `json:"expression" xml:"expression"`
+	License    struct {
+		ID   string `json:"id" xml:"id"`
+		Name string `json:"name" xml:"name"`
+	} `json:"license" xml:"license"`
+}
+
+func (component bomComponent) license() string {
+	license := component.declaredLicense
+	for _, choice := range component.Licenses {
+		value := choice.Expression
+		if value == "" {
+			value = choice.License.ID
+		}
+		if value == "" {
+			value = choice.License.Name
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if license != "" && license != value {
+			return ""
+		}
+		license = value
+	}
+	license = strings.TrimSpace(license)
+	if license == "NOASSERTION" || license == "NONE" {
+		return ""
+	}
+	return license
 }
 
 type bomProperty struct {
@@ -219,6 +271,9 @@ type bomProperty struct {
 
 func (component bomComponent) identity() (Package, bool) {
 	pkg, ok := component.baseIdentity()
+	if ok {
+		pkg.License = component.license()
+	}
 	if !ok || !isRPMEcosystem(pkg.Ecosystem) {
 		return pkg, ok
 	}

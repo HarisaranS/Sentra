@@ -730,6 +730,18 @@ Pass `--secret-rules rules.json` with a supported source, image, or archive targ
 {"rules":[{"id":"example-token","pattern":"DEMO_[A-Z0-9]{12}","path_pattern":"[.]env$"}]}
 ```
 
+## Exclude findings with a local ignore file
+
+Pass `--ignore-file /path/to/sentra.ignore` with a scan command. Use one finding kind and exact, case-sensitive ID per line. Blank lines and comments beginning with `#` are allowed. Entries apply across the scan target. Sentra reads this file only when explicitly requested.
+
+```text
+vulnerability CVE-2024-12345
+misconfiguration k8s-host-namespace
+secret example-token
+```
+
+Excluded findings are removed before report rendering, compliance mapping, and policy evaluation. Use `--waivers` for time-limited exceptions that should remain visible in the report.
+
 ## Run Sentra in CI
 
 Use the [GitHub Actions composite action](deploy/ci/github/action.yml) from a checked-out copy of Sentra, or include [the GitLab template](deploy/ci/gitlab.yml) and extend `.sentra-scan`. Build or provision a trusted Sentra executable in the job before invoking either entry point. Both use the same Linux runner and accept a local advisory snapshot, release policy, and custom secret rule file.

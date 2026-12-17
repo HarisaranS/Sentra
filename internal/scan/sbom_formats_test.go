@@ -133,3 +133,31 @@ func TestCompressedSBOMInventory(t *testing.T) {
 		t.Fatal("accepted a gzip SBOM with a corrupt checksum")
 	}
 }
+
+func TestSBOMDeclaredLicenses(t *testing.T) {
+	for _, fixture := range []struct {
+		name, body, want string
+	}{
+		{"cyclonedx-expression.json", `{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"purl":"pkg:npm/demo@1.0.0","licenses":[{"expression":"MIT OR Apache-2.0"}]}]}`, "MIT OR Apache-2.0"},
+		{"cyclonedx-license.xml", `<bom xmlns="http://cyclonedx.org/schema/bom/1.5"><components><component><purl>pkg:npm/demo@1.0.0</purl><licenses><license><id>MIT</id></license></licenses></component></components></bom>`, "MIT"},
+		{"cyclonedx-expression.xml", `<bom xmlns="http://cyclonedx.org/schema/bom/1.5"><components><component><purl>pkg:npm/demo@1.0.0</purl><licenses><expression>MIT OR Apache-2.0</expression></licenses></component></components></bom>`, "MIT OR Apache-2.0"},
+		{"spdx.json", `{"spdxVersion":"SPDX-2.3","packages":[{"licenseDeclared":"BSD-3-Clause","licenseConcluded":"MIT","externalRefs":[{"referenceCategory":"PACKAGE-MANAGER","referenceType":"purl","referenceLocator":"pkg:npm/demo@1.0.0"}]}]}`, "BSD-3-Clause"},
+		{"spdx.spdx", "SPDXVersion: SPDX-2.3\nPackageName: demo\nPackageLicenseDeclared: ISC\nExternalRef: PACKAGE-MANAGER purl pkg:npm/demo@1.0.0\n", "ISC"},
+		{"duplicate.json", `{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"purl":"pkg:npm/demo@1.0.0","licenses":[{"license":{"id":"ISC"}}]},{"purl":"pkg:npm/demo@1.0.0"},{"purl":"pkg:npm/demo@1.0.0","licenses":[{"license":{"id":"MIT"}}]}]}`, ""},
+		{"ambiguous.json", `{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"purl":"pkg:npm/demo@1.0.0","licenses":[{"license":{"id":"ISC"}},{"license":{"id":"MIT"}}]}]}`, ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			filename := filepath.Join(t.TempDir(), fixture.name)
+			if err := os.WriteFile(filename, []byte(fixture.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			result, err := SBOM(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Packages) != 1 || result.Packages[0].License != fixture.want {
+				t.Fatalf("want declared license %q, got %+v", fixture.want, result.Packages)
+			}
+		})
+	}
+}

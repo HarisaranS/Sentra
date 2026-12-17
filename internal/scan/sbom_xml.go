@@ -64,6 +64,25 @@ func xmlSBOMComponents(raw []byte) ([]bomComponent, error) {
 						frame = scope{"component", len(components)}
 						components = append(components, bomComponent{})
 					}
+				case "licenses":
+					if parent.kind == "component" {
+						frame = scope{"licenses", parent.component}
+					}
+				case "license", "expression":
+					if parent.kind == "licenses" {
+						component := &components[parent.component]
+						var choice bomLicenseChoice
+						if element.Name.Local == "license" {
+							err = decoder.DecodeElement(&choice.License, &element)
+						} else {
+							err = decoder.DecodeElement(&choice.Expression, &element)
+						}
+						if err != nil {
+							return nil, errors.New("invalid CycloneDX XML license")
+						}
+						component.Licenses = append(component.Licenses, choice)
+						continue
+					}
 				case "properties":
 					if parent.kind == "component" {
 						frame = scope{"properties", parent.component}
