@@ -302,3 +302,59 @@ func TestNuGetLegacyUTF16(t *testing.T) {
 		})
 	}
 }
+
+func TestNuGetExtractedCacheInventory(t *testing.T) {
+	root := t.TempDir()
+	const id = "fixture.cache"
+	const relative = id + "/1.2.3/" + id + ".nuspec"
+	const manifest = `<package><metadata><id>Fixture.Cache</id><version>1.2.3</version><license type="expression">MIT</license></metadata></package>`
+	filename := filepath.Join(root, relative)
+	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, []byte(manifest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	result, err := Directory(ctx, root)
+	if err != nil || len(result.Packages) != 0 {
+		t.Fatalf("unmarked manifest was inventoried: %+v, %v", result.Packages, err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(filename), ".nupkg.metadata"), []byte(`{"version":2}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	entry, err := writer.Create(id + ".nuspec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(entry, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(filepath.Dir(filename), id+".1.2.3.nupkg")
+	if err := os.WriteFile(bundle, archive.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	expected := Package{Ecosystem: "nuget", Name: id, Version: "1.2.3", Source: relative, License: "MIT"}
+	result, err = Directory(ctx, root)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0] != expected {
+		t.Fatalf("unexpected installed inventory: %+v, %v", result.Packages, err)
+	}
+	if err := os.Remove(bundle); err != nil {
+		t.Fatal(err)
+	}
+	result, err = RootFS(ctx, root)
+	if err != nil || len(result.Packages) != 1 || result.Packages[0] != expected {
+		t.Fatalf("unexpected extracted inventory: %+v, %v", result.Packages, err)
+	}
+	if err := os.WriteFile(filename, []byte(strings.Replace(manifest, "1.2.3", "1.2.4", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Directory(ctx, root); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("expected version/path conflict: %v", err)
+	}
+}

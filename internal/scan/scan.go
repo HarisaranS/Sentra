@@ -86,6 +86,7 @@ func Infrastructure(ctx context.Context, root string) (Result, error) {
 func walkDirectory(ctx context.Context, root string, inventoryOS, configurationOnly bool) (Result, error) {
 	var osMetadata osInventoryMetadata
 	var workspaces []string
+	installedNuGet := make(map[string]Package)
 	budget := nestedArchiveBudget{maxZIPScanEntries, maxZIPExpandedBytes}
 	result := Result{SchemaVersion: 1, Packages: []Package{}, Findings: []Finding{}}
 	info, err := os.Stat(root)
@@ -144,6 +145,24 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		if err != nil {
 			return fmt.Errorf("%q: %w", relative, err)
 		}
+		if !configurationOnly {
+			id, version, installed, err := nugetCacheLocation(filename)
+			if err != nil {
+				return fmt.Errorf("inspect NuGet cache entry %q: %w", relative, err)
+			}
+			if installed && !oversized {
+				pkg, err := readNuGetCachePackage(relative, id, version, data)
+				if err != nil {
+					return err
+				}
+				if recordCount(result) >= maxResultRecords {
+					return errors.New("NuGet cache inventory exceeds the scan record limit")
+				}
+				result.Packages = append(result.Packages, pkg)
+				bundle := path.Join(path.Dir(relative), id+"."+strings.ToLower(filepath.Base(filepath.Dir(filename)))+".nupkg")
+				installedNuGet[bundle] = pkg
+			}
+		}
 		if inventoryOS && !oversized && isNPMTreeMetadata(relative) {
 			if err := osMetadata.npm.store(relative, data); err != nil {
 				return err
@@ -187,6 +206,9 @@ func walkDirectory(ctx context.Context, root string, inventoryOS, configurationO
 		}
 	} else if err := addLocalWorkspaceInventory(ctx, root, workspaces, &result); err != nil {
 		return Result{}, err
+	}
+	if len(installedNuGet) > 0 {
+		result.Packages = deduplicateNuGetCachePackages(result.Packages, installedNuGet)
 	}
 	return result, nil
 }
