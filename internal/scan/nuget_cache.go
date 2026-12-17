@@ -106,3 +106,86 @@ func deduplicateNuGetCachePackages(packages []Package, installed map[string]Pack
 		return found && pkg.Ecosystem == cache.Ecosystem && pkg.Name == cache.Name && pkg.Version == cache.Version
 	})
 }
+
+// readVMNuGetCache discovers extracted packages without opening cached archives
+// or mounting the disk on the host.
+func readVMNuGetCache(ctx context.Context, files map[string][]byte,
+	list func(string) ([]string, error), read func(string) ([]byte, error)) error {
+	homes, err := list("home")
+	if err != nil {
+		return err
+	}
+	slices.Sort(homes)
+	roots := []string{".nuget/packages", "root/.nuget/packages"}
+	for _, home := range homes {
+		if vmStoreComponent.MatchString(home) && !strings.HasPrefix(home, ".") {
+			roots = append(roots, path.Join("home", home, ".nuget/packages"))
+			if len(roots) > 128 {
+				return errors.New("VM NuGet cache discovery exceeds the home directory limit")
+			}
+		}
+	}
+	const maxDirectories = 2048
+	var directories, metadataBytes int
+	for _, root := range roots {
+		ids, err := list(root)
+		if err != nil {
+			return err
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			if !nugetName.MatchString(id) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			directories++
+			if directories > maxDirectories {
+				return errors.New("VM NuGet cache exceeds the directory limit")
+			}
+			packageDir := path.Join(root, id)
+			versions, err := list(packageDir)
+			if err != nil {
+				return err
+			}
+			slices.Sort(versions)
+			for _, version := range versions {
+				if _, valid := canonicalNuGet(version); !valid {
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				directories++
+				if directories > maxDirectories {
+					return errors.New("VM NuGet cache exceeds the directory limit")
+				}
+				dir := path.Join(packageDir, version)
+				marker := path.Join(dir, nugetCacheMarker)
+				markerData, err := read(marker)
+				if err != nil {
+					return err
+				}
+				if markerData == nil {
+					continue
+				}
+				manifest := path.Join(dir, id+".nuspec")
+				manifestData, err := read(manifest)
+				if err != nil {
+					return err
+				}
+				if manifestData == nil {
+					continue
+				}
+				metadataBytes += len(markerData) + len(manifestData)
+				if metadataBytes > maxLockBytes {
+					return errors.New("VM NuGet cache exceeds the metadata byte limit")
+				}
+				files[marker] = markerData
+				files[manifest] = manifestData
+			}
+		}
+	}
+	return nil
+}

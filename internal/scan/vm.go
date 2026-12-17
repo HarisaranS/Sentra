@@ -191,6 +191,9 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 	if err := readVMNPMInventory(ctx, data, list, read, pnpmStores...); err != nil {
 		return nil, err
 	}
+	if err := readVMNuGetCache(ctx, data, list, read); err != nil {
+		return nil, err
+	}
 	return vmInventory(ctx, data)
 }
 

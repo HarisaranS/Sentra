@@ -262,6 +262,10 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 		if err := readVMNPMInventory(ctx, result, listNPM, readNPM, pnpmStores...); err != nil {
 			return nil, err
 		}
+		listCache := func(name string) ([]string, error) { return list(root + "/" + name) }
+		if err := readVMNuGetCache(ctx, result, listCache, readNPM); err != nil {
+			return nil, err
+		}
 		for name := range result {
 			if name != etcRelease && name != osRelease {
 				return result, nil

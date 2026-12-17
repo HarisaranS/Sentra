@@ -70,6 +70,20 @@ func TestVMDistrolessInventory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const cacheDir = "home/fixture/.nuget/packages/demo.cache/1.2.3"
+	const cacheManifest = cacheDir + "/demo.cache.nuspec"
+	for name, body := range map[string]string{
+		cacheManifest:                 `<package><metadata><id>Demo.Cache</id><version>1.2.3</version></metadata></package>`,
+		cacheDir + "/.nupkg.metadata": `{"version":2}`,
+	} {
+		filename := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, fixture := range []struct {
 		name, builder, reader string
 		args                  func(string) []string
@@ -92,26 +106,30 @@ func TestVMDistrolessInventory(t *testing.T) {
 				t.Fatalf("build image: %v: %s", err, output)
 			}
 			result, err := VMDisk(context.Background(), image, "/usr/sbin/debugfs")
-			if err != nil || len(result.Packages) != 5 || result.Packages[3].Source != memberSource || result.Packages[4].Source != customSource {
+			if err != nil || len(result.Packages) != 6 || result.Packages[4].Source != memberSource || result.Packages[5].Source != customSource {
 				t.Fatalf("unexpected inventory: %+v, %v", result.Packages, err)
 			}
 			pkg := result.Packages[0]
 			if pkg.Name != "fixture" || pkg.Version != "2.1-1" || pkg.Architecture != "amd64" || pkg.Source != source {
 				t.Fatalf("unexpected package: %+v", pkg)
 			}
-			stored := result.Packages[1]
+			cache := result.Packages[1]
+			if cache.Ecosystem != "nuget" || cache.Name != "demo.cache" || cache.Version != "1.2.3" || cache.Source != cacheManifest {
+				t.Fatalf("unexpected NuGet cache package: %+v", cache)
+			}
+			stored := result.Packages[2]
 			if stored.Name != "@scope/stored" || stored.Version != "3.4.5" || stored.License != "ISC" || stored.Source != pnpmSource {
 				t.Fatalf("unexpected pnpm virtual-store package: %+v", stored)
 			}
-			npm := result.Packages[2]
+			npm := result.Packages[3]
 			if npm.Ecosystem != "npm" || npm.Name != "@scope/demo" || npm.Version != "1.2.3" ||
 				npm.License != "MIT" || npm.Source != npmSource {
 				t.Fatalf("unexpected installed npm package: %+v", npm)
 			}
 			result, err = VMDiskWithTools(context.Background(), image, "/usr/sbin/debugfs", "/usr/bin/dump.erofs",
 				"/usr/bin/guestfish", "/vendor/pnpm-store", "vendor/pnpm-store")
-			if err != nil || len(result.Packages) != 5 || result.Packages[3].Source != memberSource || result.Packages[4].Source != customSource ||
-				result.Packages[4].Version != "7.8.9" {
+			if err != nil || len(result.Packages) != 6 || result.Packages[4].Source != memberSource || result.Packages[5].Source != customSource ||
+				result.Packages[5].Version != "7.8.9" {
 				t.Fatalf("unexpected custom pnpm store inventory: %+v, %v", result.Packages, err)
 			}
 		})
