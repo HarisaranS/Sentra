@@ -90,9 +90,9 @@ func isVMNPMLockMarker(name string) bool {
 	return name == path.Base(name) && isNPMLock(name)
 }
 
-func isVMPythonLock(name string) bool {
+func isVMAdditionalLockfile(name string) bool {
 	switch name {
-	case "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt":
+	case "Cargo.lock", "composer.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt":
 		return true
 	default:
 		return vmStoreComponent.MatchString(name) && isPylockName(name)
@@ -100,7 +100,7 @@ func isVMPythonLock(name string) bool {
 }
 
 func isVMInventoryMarker(name string) bool {
-	return name == pnpmWorkspaceMarker || name == "package.json" || isVMNPMLockMarker(name) || isVMPythonLock(name) || strings.EqualFold(name, nugetConfigName)
+	return name == pnpmWorkspaceMarker || name == "package.json" || isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || strings.EqualFold(name, nugetConfigName)
 }
 
 type vmApplicationFiles struct {
@@ -127,7 +127,7 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			if isVMNPMLockMarker(name) || isVMPythonLock(name) {
+			if isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) {
 				discovered.lockfiles = append(discovered.lockfiles, path.Join(dir.name, name))
 			}
 			if name == "package.json" {

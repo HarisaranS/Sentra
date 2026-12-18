@@ -293,13 +293,13 @@ func vmInventory(ctx context.Context, data map[string][]byte) (Result, error) {
 			result.Packages = append(result.Packages, packages...)
 			npmGraph.observeArtifact(name, data[name], false)
 		}
-		if isVMPythonLock(path.Base(name)) {
+		if isVMAdditionalLockfile(path.Base(name)) {
 			packages, err := additionalPackages(name, data[name])
 			if err != nil {
-				return Result{}, fmt.Errorf("VM Python lockfile %q: %w", name, err)
+				return Result{}, fmt.Errorf("VM application lockfile %q: %w", name, err)
 			}
 			if recordCount(result)+len(packages) > maxResultRecords {
-				return Result{}, errors.New("VM Python inventory exceeds the scan record limit")
+				return Result{}, errors.New("VM application inventory exceeds the scan record limit")
 			}
 			result.Packages = append(result.Packages, packages...)
 		}

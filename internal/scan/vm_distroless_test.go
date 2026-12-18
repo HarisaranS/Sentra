@@ -174,33 +174,40 @@ func TestVMProjectStore(t *testing.T) {
 	}
 }
 
-func TestVMPythonLockfiles(t *testing.T) {
+func TestVMApplicationLockfiles(t *testing.T) {
 	root := t.TempDir()
 	const project = "opt/service"
 	if err := os.MkdirAll(filepath.Join(root, project), 0700); err != nil {
 		t.Fatal(err)
 	}
-	fixtures := map[string]struct{ body, name, version string }{
+	fixtures := map[string]struct{ body, name, version, ecosystem string }{
 		"pylock.ci.toml": {`lock-version = "1.0"
 [[packages]]
 name = "Demo_Package"
 version = "1.2.3"
-`, "demo-package", "1.2.3"},
+`, "demo-package", "1.2.3", "pypi"},
 		"uv.lock": {`version = 1
 [[package]]
 name = "uv-example"
 version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
-`, "uv-example", "2.0.0"},
+`, "uv-example", "2.0.0", "pypi"},
 		"poetry.lock": {`[[package]]
 name = "Poetry_Example"
 version = "3.0.0"
 [metadata]
 lock-version = "2.1"
-`, "poetry-example", "3.0.0"},
+`, "poetry-example", "3.0.0", "pypi"},
 		"Pipfile.lock": {`{"_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple"}]},
-"default":{"Pipenv_Example":{"version":"==4.0.0"}}}`, "pipenv-example", "4.0.0"},
-		"requirements.txt": {"Requirements_Example==5.0.0\nignored>=1.0\n", "requirements-example", "5.0.0"},
+"default":{"Pipenv_Example":{"version":"==4.0.0"}}}`, "pipenv-example", "4.0.0", "pypi"},
+		"requirements.txt": {"Requirements_Example==5.0.0\nignored>=1.0\n", "requirements-example", "5.0.0", "pypi"},
+		"Cargo.lock": {`version = 4
+[[package]]
+name = "cargo-example"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`, "cargo-example", "6.0.0", "crates.io"},
+		"composer.lock": {`{"packages":[{"name":"example/package","version":"v7.0.0"}],"packages-dev":[]}`, "example/package", "7.0.0", "packagist"},
 	}
 	for filename, fixture := range fixtures {
 		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
@@ -262,7 +269,7 @@ lock-version = "2.1"
 			for _, pkg := range result.Packages {
 				filename := filepath.Base(pkg.Source)
 				want, ok := fixtures[filename]
-				if !ok || seen[filename] || pkg.Ecosystem != "pypi" || pkg.Name != want.name ||
+				if !ok || seen[filename] || pkg.Ecosystem != want.ecosystem || pkg.Name != want.name ||
 					pkg.Version != want.version || pkg.Source != project+"/"+filename {
 					t.Fatalf("unexpected VM package: %+v", pkg)
 				}
