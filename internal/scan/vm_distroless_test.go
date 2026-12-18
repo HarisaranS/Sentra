@@ -191,6 +191,10 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 	if configured := os.Getenv("SENTRA_TEST_DUMP_EROFS"); configured != "" {
 		erofsReader = configured
 	}
+	guestfish := "/usr/bin/guestfish"
+	if configured := os.Getenv("SENTRA_TEST_GUESTFISH"); configured != "" {
+		guestfish = configured
+	}
 	for _, fixture := range []struct {
 		kind, builder, reader string
 		args                  func(string) []string
@@ -204,8 +208,8 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 		{"erofs", erofsBuilder, erofsReader, func(image string) []string {
 			return []string{image, root}
 		}},
-		{"xfs", "/usr/bin/guestfish", "/usr/bin/guestfish", nil},
-		{"btrfs", "/usr/bin/guestfish", "/usr/bin/guestfish", nil},
+		{"xfs", guestfish, guestfish, nil},
+		{"btrfs", guestfish, guestfish, nil},
 	} {
 		t.Run(fixture.kind, func(t *testing.T) {
 			for _, tool := range []string{fixture.builder, fixture.reader} {
@@ -224,7 +228,7 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 			if output, err := exec.Command(fixture.builder, args...).CombinedOutput(); err != nil {
 				t.Fatalf("build image: %v: %s", err, output)
 			}
-			result, err := VMDiskWithEROFS(context.Background(), image, "/usr/sbin/debugfs", erofsReader)
+			result, err := VMDiskWithTools(context.Background(), image, "/usr/sbin/debugfs", erofsReader, guestfish)
 			if err != nil {
 				t.Fatal(err)
 			}
