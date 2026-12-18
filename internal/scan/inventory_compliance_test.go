@@ -974,3 +974,25 @@ resource "aws_s3_bucket" "managed_separately" {}
 		})
 	}
 }
+
+func TestPythonLockfileNamesInFilesystemScan(t *testing.T) {
+	root := t.TempDir()
+	lock := []byte("lock-version = \"1.0\"\n[[packages]]\nname = \"Example_Package\"\nversion = \"1.2.3\"\n")
+	for name, contents := range map[string][]byte{
+		"pylock.ci.toml":        lock,
+		"pylock..toml":          []byte("unrelated TOML"),
+		"pylock.ci.backup.toml": []byte("unrelated TOML"),
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Directory(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Packages) != 1 || result.Packages[0].Name != "example-package" ||
+		result.Packages[0].Source != "pylock.ci.toml" {
+		t.Fatalf("unexpected Python inventory: %+v", result.Packages)
+	}
+}

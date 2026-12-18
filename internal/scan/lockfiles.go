@@ -11,8 +11,16 @@ import (
 
 func additionalLockfile(filename string) bool {
 	base := path.Base(filename)
-	return isCondaInventory(filename) || isComposerInventory(filename) || isLegacyGradleLockfile(filename) || base == "bun.lock" || base == "deno.lock" || strings.HasSuffix(base, ".deps.json") || base == "pubspec.lock" || base == "poetry.lock" || base == "Package.resolved" || base == "yarn.lock" || base == "Pipfile.lock" || base == "uv.lock" || base == "requirements.txt" || base == "pnpm-lock.yaml" || base == "gradle.lockfile" || base == "buildscript-gradle.lockfile" || base == "packages.config" || base == "project.assets.json" || base == "packages.lock.json" || base == "Gemfile.lock" || base == "Cargo.lock" || base == "composer.lock" || base == "pylock.toml" ||
-		(strings.HasPrefix(base, "pylock.") && strings.HasSuffix(base, ".toml"))
+	return isCondaInventory(filename) || isComposerInventory(filename) || isLegacyGradleLockfile(filename) || base == "bun.lock" || base == "deno.lock" || strings.HasSuffix(base, ".deps.json") || base == "pubspec.lock" || base == "poetry.lock" || base == "Package.resolved" || base == "yarn.lock" || base == "Pipfile.lock" || base == "uv.lock" || base == "requirements.txt" || base == "pnpm-lock.yaml" || base == "gradle.lockfile" || base == "buildscript-gradle.lockfile" || base == "packages.config" || base == "project.assets.json" || base == "packages.lock.json" || base == "Gemfile.lock" || base == "Cargo.lock" || base == "composer.lock" || isPylockName(base)
+}
+
+func isPylockName(base string) bool {
+	if base == "pylock.toml" {
+		return true
+	}
+	name, prefixed := strings.CutPrefix(base, "pylock.")
+	name, suffixed := strings.CutSuffix(name, ".toml")
+	return prefixed && suffixed && name != "" && !strings.Contains(name, ".")
 }
 
 func additionalPackages(filename string, data []byte) ([]Package, error) {
@@ -134,6 +142,9 @@ func additionalPackages(filename string, data []byte) ([]Package, error) {
 	case "composer.lock":
 		return composerPackages(filename, data, false)
 	default:
+		if !isPylockName(base) {
+			return nil, nil
+		}
 		var lock struct {
 			Version  string `toml:"lock-version"`
 			Packages []struct {
