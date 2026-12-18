@@ -213,6 +213,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 		"gradle.lockfile":             {"org.example:gradle-example:9.0.0=runtimeClasspath\n", "org.example:gradle-example", "9.0.0", "maven"},
 		"buildscript-gradle.lockfile": {"org.example:build-example:10.0.0=classpath\n", "org.example:build-example", "10.0.0", "maven"},
 		"vendor/modules.txt":          {"# example.org/go-module v1.2.3\n## explicit; go 1.24\nexample.org/go-module\n", "example.org/go-module", "1.2.3", "go"},
+		"pubspec.lock": {`packages:
+  retry:
+    source: hosted
+    description: {name: retry, url: "https://pub.dev"}
+    version: "3.1.2+1"
+`, "retry", "3.1.2+1", "pub"},
+		"packages.config": {`<packages><package id="Example.Dependency" version="1.2.3" /></packages>`, "example.dependency", "1.2.3", "nuget"},
 	}
 	for filename, fixture := range fixtures {
 		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
