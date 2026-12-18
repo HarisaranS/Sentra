@@ -184,6 +184,11 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 	if err := os.WriteFile(filename, []byte("lock-version = \"1.0\"\n[[packages]]\nname = \"Demo_Package\"\nversion = \"1.2.3\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	const uvSource = "opt/service/uv.lock"
+	uv := []byte("version = 1\n[[package]]\nname = \"uv-example\"\nversion = \"2.0.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")
+	if err := os.WriteFile(filepath.Join(root, uvSource), uv, 0600); err != nil {
+		t.Fatal(err)
+	}
 	erofsBuilder, erofsReader := "/usr/bin/mkfs.erofs", "/usr/bin/dump.erofs"
 	if configured := os.Getenv("SENTRA_TEST_MKFS_EROFS"); configured != "" {
 		erofsBuilder = configured
@@ -232,7 +237,8 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(result.Packages) != 1 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != source {
+			if len(result.Packages) != 2 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != source ||
+				result.Packages[1].Name != "uv-example" || result.Packages[1].Source != uvSource {
 				t.Fatalf("unexpected VM inventory: %+v", result.Packages)
 			}
 		})

@@ -93,7 +93,7 @@ The supported VM filesystems also inventory installed npm packages under convent
 
 VM scans inventory extracted NuGet packages from `/.nuget/packages`, `/root/.nuget/packages`, and `/home/*/.nuget/packages`. A package needs the extraction marker and a matching `.nuspec`; the scan leaves cached package archives unopened. For additional locations, pass the path inside the disk, for example `sentra vm --nuget-cache /opt/ci/nuget-packages disk.img`. Repeat the flag to scan multiple caches. Sentra also discovers literal `globalPackagesFolder` paths in project and conventional user `NuGet.Config` files. Relative paths resolve from the config directory. For a NuGet setting such as `%CACHE_ROOT%/packages`, Sentra reads literal assignments from the guest’s `/etc/environment`. Use repeatable `--nuget-env CACHE_ROOT=/opt/ci` flags to override guest values. Sentra reads no variables from the scanner host environment. An unresolved path can also be supplied directly with `--nuget-cache`.
 
-VM scans also inventory Python packages from `pylock.toml` and named lockfiles such as `pylock.ci.toml` found within bounded application directory discovery.
+VM scans also inventory Python packages from `pylock.toml` and named lockfiles such as `pylock.ci.toml`, plus `uv.lock`, `poetry.lock`, `Pipfile.lock`, and pinned entries in `requirements.txt` found within bounded application directory discovery.
 
 The mobile target inventories APK, AAB, and IPA ZIP layouts. Sentra reads Android package IDs and requested permissions from text XML and AAB protobuf manifests, and bundle IDs from XML or binary IPA property lists. Supply `--aapt2` with a trusted absolute executable path to decode APK binary manifests.
 

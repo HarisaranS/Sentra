@@ -91,7 +91,12 @@ func isVMNPMLockMarker(name string) bool {
 }
 
 func isVMPythonLock(name string) bool {
-	return vmStoreComponent.MatchString(name) && isPylockName(name)
+	switch name {
+	case "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt":
+		return true
+	default:
+		return vmStoreComponent.MatchString(name) && isPylockName(name)
+	}
 }
 
 func isVMInventoryMarker(name string) bool {
