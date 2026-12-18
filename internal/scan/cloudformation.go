@@ -217,7 +217,7 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			missingVersioning := len(rawVersioning) == 0
 			if len(rawVersioning) > 0 && json.Unmarshal(rawVersioning, &versioning) == nil {
 				// An intrinsic can supply the entire configuration at deployment.
-				missingVersioning = len(versioning) == 0
+				missingVersioning = len(versioning) == 0 || bytes.Equal(bytes.TrimSpace(versioning["Status"]), []byte("null"))
 			}
 			var status string
 			_ = json.Unmarshal(versioning["Status"], &status)

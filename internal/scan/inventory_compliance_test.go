@@ -908,6 +908,7 @@ func TestCloudFormationMissingS3Versioning(t *testing.T) {
 	source := []byte(`{"Resources":{
 		"Empty":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{}}},
 		"Missing":{"Type":"AWS::S3::Bucket","Properties":{}},
+		"NullStatus":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":null}}},
 		"Enabled":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":"Enabled"}}},
 		"Deferred":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Ref":"Settings"}}}
 	}}`)
@@ -917,8 +918,9 @@ func TestCloudFormationMissingS3Versioning(t *testing.T) {
 	}
 	MapIaCControls(&result)
 	want := map[string]bool{
-		"/Resources/Empty/Properties/VersioningConfiguration/Status":   true,
-		"/Resources/Missing/Properties/VersioningConfiguration/Status": true,
+		"/Resources/Empty/Properties/VersioningConfiguration/Status":      true,
+		"/Resources/Missing/Properties/VersioningConfiguration/Status":    true,
+		"/Resources/NullStatus/Properties/VersioningConfiguration/Status": true,
 	}
 	for _, finding := range result.Misconfigurations {
 		if finding.Rule != "cloudformation-s3-versioning-missing" || !want[finding.Pointer] ||
