@@ -93,6 +93,26 @@ func TestWebhookDispatchRoutesOnlySubscribedEvents(t *testing.T) {
 	}
 }
 
+func TestSlackChatWebhookFormatsEventsWithoutGenericSignature(t *testing.T) {
+	target, err := url.Parse("https://hooks.slack.com/services/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := webhookHTTPClient(webhookTestTransport(func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		if err != nil || req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" ||
+			req.Header.Get("X-Sentra-Signature") != "" || req.Header.Get("Idempotency-Key") != "" ||
+			!strings.Contains(string(body), `"text":"Sentra event: scan.completed\nID: scan-123"`) {
+			t.Errorf("unexpected Slack request: headers=%v body=%s", req.Header, body)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}))
+	if err := sendChatEvent(context.Background(), client, target, "slack",
+		[]byte(`{"type":"scan.completed","id":"scan-123","data":{"secret":"not forwarded"}}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestScheduledWaiverDeliveryHTTPS(t *testing.T) {
 	listen := func() net.Listener {
 		t.Helper()

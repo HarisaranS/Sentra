@@ -246,12 +246,13 @@ Use an operator-managed scheduler to fetch the feed with the tenant's normal API
 
 ### Subscribe to webhook events and schedule reminders
 
-Create an owner-only operator configuration at `/etc/sentra/webhooks.json` with destination URLs, signing-key files, and exact event types. The CLI never derives destinations from event payloads.
+Create an owner-only operator configuration at `/etc/sentra/webhooks.json` with destination URLs, provider settings, signing-key files, and exact event types. The CLI never derives destinations from event payloads. Set `provider` to `slack` for a Slack incoming webhook or `teams` for a Microsoft Teams incoming webhook. Chat endpoints are secret bearer destinations, so restrict access to the configuration file. Omit `key_file` for chat providers. The default `webhook` provider continues to require an owner-only signing key.
 
 ```json
 {
   "subscriptions": [
-    {"url":"https://receiver.example/sentra","key_file":"/etc/sentra/webhook.key","events":["waiver.expiring","scan.completed"]}
+    {"url":"https://receiver.example/sentra","key_file":"/etc/sentra/webhook.key","events":["waiver.expiring","scan.completed"]},
+    {"url":"https://hooks.slack.com/services/WORKSPACE/BOT/TOKEN","provider":"slack","events":["waiver.expiring","scan.completed"]}
   ],
   "waiver_feed": {
     "url":"https://sentra.example/v1/waivers/reminders",
@@ -269,7 +270,7 @@ For daily reminders, create the dedicated `sentra-reminders` service account, gr
 
 
 
-For automatic server events, add an `audit_feed` object with the same credential fields as `waiver_feed`, use the `/v1/audit` URL, and provide a tenant credential with audit-read permission. Subscribe to exact event types such as `audit.report-uploaded`, `audit.waiver-approved`, or `audit.runtime-uploaded`. Install and enable the `sentra-audit-webhooks` systemd timer, or invoke `webhook-dispatch --audit --config /etc/sentra/webhooks.json` from an external scheduler.
+For automatic server events, add an `audit_feed` object with the same credential fields as `waiver_feed`, use the `/v1/audit` URL, and provide a tenant credential with audit-read permission. Subscribe to exact event types such as `audit.report-uploaded`, `audit.waiver-approved`, or `audit.runtime-uploaded`. Generic webhook subscriptions receive signed JSON. Slack and Teams subscriptions receive a concise message containing the event type and event ID. Install and enable the `sentra-audit-webhooks` systemd timer, or invoke `webhook-dispatch --audit --config /etc/sentra/webhooks.json` from an external scheduler.
 
 The audit dispatcher polls every ten minutes. The systemd service uses an owner-only checkpoint in its state directory and reads retained audit events oldest-first. Each successful page advances the checkpoint atomically. A failed page is retried on the next run, so receivers must deduplicate retries. It sends only the event type, audit ID, and storage timestamp. Receivers should deduplicate by the idempotency key. With `--state`, each run processes up to 1,000 events and resumes on the next run. A new checkpoint starts at the oldest retained event. The checkpoint is bound to the configuration bytes. Without `--state`, manual dispatch uses the one-hour lookback.
 

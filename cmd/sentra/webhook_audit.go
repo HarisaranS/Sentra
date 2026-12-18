@@ -94,9 +94,10 @@ func recentAuditEvents(now time.Time, fetch func(url.Values) ([]byte, error)) ([
 
 func sendAuditWebhooks(ctx context.Context, client *http.Client, subscriptions []webhookSubscription, events []auditWebhookRow) error {
 	type destination struct {
-		url    *url.URL
-		key    []byte
-		topics []string
+		url      *url.URL
+		key      []byte
+		provider string
+		topics   []string
 	}
 	var destinations []destination
 	for _, sub := range subscriptions {
@@ -113,15 +114,24 @@ func sendAuditWebhooks(ctx context.Context, client *http.Client, subscriptions [
 		if err != nil || len(auditTopics) > 32 {
 			return errors.New("invalid audit webhook subscription")
 		}
-		raw, err := readPublisherFile(sub.Key, 128, true)
-		if err != nil {
-			return err
+		provider := sub.Provider
+		if provider == "" {
+			provider = "webhook"
 		}
-		key, err := hex.DecodeString(string(bytes.TrimSpace(raw)))
-		if err != nil || len(key) != 32 {
-			return errors.New("expected a 32-byte hex signing key")
+		var key []byte
+		if provider == "webhook" {
+			raw, err := readPublisherFile(sub.Key, 128, true)
+			if err != nil {
+				return err
+			}
+			key, err = hex.DecodeString(string(bytes.TrimSpace(raw)))
+			if err != nil || len(key) != 32 {
+				return errors.New("expected a 32-byte hex signing key")
+			}
+		} else if provider != "slack" && provider != "teams" || sub.Key != "" {
+			return errors.New("subscription provider must be webhook, slack, or teams")
 		}
-		destinations = append(destinations, destination{target, key, auditTopics})
+		destinations = append(destinations, destination{target, key, provider, auditTopics})
 	}
 	if len(destinations) == 0 {
 		return errors.New("no audit webhook subscriptions configured")
@@ -139,7 +149,13 @@ func sendAuditWebhooks(ctx context.Context, client *http.Client, subscriptions [
 		}
 		for _, destination := range destinations {
 			if slices.Contains(destination.topics, topic) {
-				if err := sendSignedWebhook(ctx, client, destination.url, destination.key, body); err != nil {
+				var err error
+				if destination.provider == "webhook" {
+					err = sendSignedWebhook(ctx, client, destination.url, destination.key, body)
+				} else {
+					err = sendChatEvent(ctx, client, destination.url, destination.provider, body)
+				}
+				if err != nil {
 					failures = errors.Join(failures, err)
 				}
 			}

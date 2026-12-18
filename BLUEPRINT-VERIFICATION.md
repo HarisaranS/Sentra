@@ -16,7 +16,7 @@ This inventory maps blueprint section 14 to repository evidence. Local suites co
 | Continuous SBOM advisory re-evaluation | SBOM import and export, advisory diffing, and managed runtime inventory exist. Continuous hosted re-evaluation still needs acceptance evidence. |
 | AI finding explanations | The blueprint's AI explanation workflow remains open. |
 | Multi-tenant RBAC, SSO, and SCIM | Local governance tests exercise organization and project permissions, OIDC, SAML, and SCIM. Production provider and deployment acceptance remain open. |
-| Public API, webhooks, ticketing, and chat | Project APIs, SDKs, and ticket publication exist. Waiver reminders have a signed webhook publisher. Operator-configured subscriptions route local event envelopes by exact type. A scheduled audit dispatcher publishes selected durable server events and resumes from a private checkpoint. Native chat integrations remain open. |
+| Public API, webhooks, ticketing, and chat | Project APIs, SDKs, and ticket publication exist. Waiver reminders have a signed webhook publisher. Operator-configured subscriptions route local event envelopes by exact type. A scheduled audit dispatcher publishes selected durable server events and resumes from a private checkpoint. Local Slack and Teams incoming webhook adapters cover event and waiver delivery. Provider interoperability and hosted delivery still need acceptance evidence. |
 | Signed plugin marketplace | Local tests cover signing, publisher administration, and distribution flows. Managed production rollout remains open. |
 
 A finished release requires clearing the remaining checklist items, verifying a hosted rollout, and collecting production eBPF evidence on the target fleet.
