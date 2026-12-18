@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestProjectObjectAndTrendPostgreSQL(t *testing.T) {
@@ -117,5 +118,53 @@ func TestProjectObjectAndTrendPostgreSQL(t *testing.T) {
 	w = run(scoped(repo.getProjectScan(false)), "GET", "a", id, "")
 	if w.Code != 500 {
 		t.Fatalf("unexpected corrupt object response: %d", w.Code)
+	}
+}
+
+func TestPostgreSQLAuditReplay(t *testing.T) {
+	dsn := os.Getenv("SENTRA_TEST_POSTGRES_DSN")
+	if dsn == "" {
+		t.Skip("requires a disposable PostgreSQL database")
+	}
+	repo, run := governanceFixture(t)
+	config := filepath.Join(t.TempDir(), "dsn")
+	if err := os.WriteFile(config, []byte(dsn), 0600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openDatabase(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	repo.db = db
+	namespace := filepath.Join(repo.root, "demo")
+	first := fmt.Sprintf("%064x", 1)
+	second := fmt.Sprintf("%064x", 2)
+	third := fmt.Sprintf("%064x", 3)
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, row := range []struct {
+		id    string
+		hours int
+	}{{third, 24}, {second, 48}, {first, 48}} {
+		if _, err := db.Exec(`INSERT INTO sentra_objects_v1(namespace,name,body,stored_at)
+			VALUES ($1,$2,$3,$4)`,
+			namespace, "audit-"+row.id, []byte(`{"action":"report-uploaded"}`), now.Add(-time.Duration(row.hours)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if response := run(repo.list("audit-replay"), "GET", "p", "", ""); response.Code != 403 {
+		t.Fatalf("replay requires audit-read permission: %d", response.Code)
+	}
+	var cursor listRow
+	for _, want := range []string{first, second, third} {
+		items, _, err := repo.listObjects(namespace, "audit-replay", 1, cursor)
+		if err != nil || len(items) != 1 || items[0].ID != want || items[0].Audit.Action != "report-uploaded" {
+			t.Fatalf("unexpected replay page for %s: %+v (%v)", want, items, err)
+		}
+		cursor = items[0]
+	}
+	items, next, err := repo.listObjects(namespace, "audit-replay", 1, cursor)
+	if err != nil || len(items) != 0 || next != "" {
+		t.Fatalf("checkpoint did not exhaust replay: %+v %q (%v)", items, next, err)
 	}
 }
