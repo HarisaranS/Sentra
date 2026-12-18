@@ -259,6 +259,16 @@ var terraformContextFields = map[string][]string{
 
 func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
 	switch kind {
+	case "aws_s3_bucket_versioning":
+		const block, field = "versioning_configuration", "status"
+		var entries []map[string]json.RawMessage
+		if json.Unmarshal(properties[block], &entries) == nil {
+			for index, entry := range entries {
+				if err := checkTerraformS3Versioning(result, filename, fmt.Sprintf("%s/%s/%d/%s", pointer, block, index, field), field, entry[field]); err != nil {
+					return err
+				}
+			}
+		}
 	case "aws_lb_listener", "aws_alb_listener":
 		if err := checkALBRedirect(result, "terraform", filename, pointer+"/default_action", 0, properties["protocol"],
 			terraformELBActions(properties["default_action"]), false); err != nil {
@@ -456,4 +466,19 @@ func terraformELBActions(raw json.RawMessage) []elbListenerAction {
 		}
 	}
 	return defaults
+}
+
+func checkTerraformS3Versioning(result *Result, filename, pointer, field string, raw json.RawMessage) error {
+	value := string(bytes.TrimSpace(raw))
+	if !(field == "enabled" && value == "false" || field == "status" && (value == `"Suspended"` || value == `"Disabled"`)) {
+		return nil
+	}
+	if recordCount(*result) >= maxResultRecords {
+		return errors.New("Terraform findings exceed the record limit")
+	}
+	result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
+		Rule: "terraform-s3-versioning-disabled", Path: filename, Pointer: pointer,
+		Severity: "medium", Message: "S3 bucket versioning is disabled or suspended.",
+	})
+	return nil
 }

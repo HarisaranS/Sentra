@@ -45,7 +45,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		kind, name := block.Labels[0], block.Labels[1]
 		rules := literalBooleanRules[kind]
 		contextFields := terraformContextFields[kind]
-		if len(rules) == 0 && len(contextFields) == 0 && kind != "aws_instance" && kind != "aws_elb" {
+		if len(rules) == 0 && len(contextFields) == 0 && kind != "aws_instance" && kind != "aws_elb" && kind != "aws_s3_bucket" && kind != "aws_s3_bucket_versioning" {
 			continue
 		}
 		schema := &hcl.BodySchema{}
@@ -62,6 +62,10 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
 		}
 		switch kind {
+		case "aws_s3_bucket":
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "versioning"}}
+		case "aws_s3_bucket_versioning":
+			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "versioning_configuration"}}
 		case "aws_lb_listener", "aws_alb_listener":
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "default_action"}, {Type: "dynamic", LabelNames: []string{"name"}}}
 		case "aws_lb_listener_rule", "aws_alb_listener_rule":
@@ -87,6 +91,19 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		classicIndex := 0
 		for _, item := range content.Blocks {
 			switch item.Type {
+			case "versioning", "versioning_configuration":
+				field := "status"
+				if item.Type == "versioning" {
+					field = "enabled"
+				}
+				fields, _, diagnostics := item.Body.PartialContent(&hcl.BodySchema{Attributes: []hcl.AttributeSchema{{Name: field}}})
+				if diagnostics.HasErrors() {
+					return fmt.Errorf("%q: invalid Terraform versioning at line %d", filename, diagnosticLine(diagnostics))
+				}
+				if err := checkTerraformS3Versioning(result, filename, pointer+"/"+item.Type+"/0/"+field, field,
+					terraformAttributeRaw(raw, fields.Attributes[field])); err != nil {
+					return err
+				}
 			case "dynamic":
 				dynamicAction = dynamicAction || (item.Labels[0] == "default_action" || item.Labels[0] == "action")
 			case "listener":

@@ -925,3 +925,46 @@ func TestCloudFormationMissingS3Versioning(t *testing.T) {
 		t.Fatalf("unexpected missing versioning finding: %+v", finding)
 	}
 }
+
+func TestTerraformS3Versioning(t *testing.T) {
+	fixtures := map[string]string{
+		"main.tf": `
+resource "aws_s3_bucket" "legacy" {
+  versioning { enabled = false }
+}
+resource "aws_s3_bucket_versioning" "suspended" {
+  versioning_configuration { status = "Suspended" }
+}
+resource "aws_s3_bucket_versioning" "unknown" {
+  versioning_configuration { status = var.status }
+}
+resource "aws_s3_bucket" "managed_separately" {}
+`,
+		"main.tf.json": `{"resource":{
+			"aws_s3_bucket":{"legacy":{"versioning":[{"enabled":false}]}},
+			"aws_s3_bucket_versioning":{"disabled":{"versioning_configuration":[{"status":"Disabled"}]},"enabled":{"versioning_configuration":[{"status":"Enabled"}]}}
+		}}`,
+		"plan.json": `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"mode":"managed","type":"aws_s3_bucket_versioning","values":{"versioning_configuration":[{"status":"Disabled"}]}},
+			{"mode":"managed","type":"aws_s3_bucket_versioning","values":{"versioning_configuration":[{"status":"Suspended"}]}},
+			{"mode":"managed","type":"aws_s3_bucket_versioning","values":{"versioning_configuration":[{"status":null}]}}
+		]}}}`,
+	}
+	for name, source := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			if len(result.Misconfigurations) != 2 {
+				t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
+			}
+			for _, finding := range result.Misconfigurations {
+				if finding.Rule != "terraform-s3-versioning-disabled" || finding.Control == nil || finding.Control.Control != "CT.S3.PR.11" {
+					t.Fatalf("unexpected versioning finding: %+v", finding)
+				}
+			}
+		})
+	}
+}
