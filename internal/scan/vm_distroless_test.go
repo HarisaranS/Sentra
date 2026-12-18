@@ -219,11 +219,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     description: {name: retry, url: "https://pub.dev"}
     version: "3.1.2+1"
 `, "retry", "3.1.2+1", "pub"},
-		"packages.config":    {`<packages><package id="Example.Dependency" version="1.2.3" /></packages>`, "example.dependency", "1.2.3", "nuget"},
-		"packages.lock.json": {`{"version":1,"dependencies":{"net8.0":{"Example.Modern":{"type":"Direct","resolved":"2.0.0"},"Local":{"type":"Project"}}}}`, "example.modern", "2.0.0", "nuget"},
+		"packages.config":         {`<packages><package id="Example.Dependency" version="1.2.3" /></packages>`, "example.dependency", "1.2.3", "nuget"},
+		"packages.lock.json":      {`{"version":1,"dependencies":{"net8.0":{"Example.Modern":{"type":"Direct","resolved":"2.0.0"},"Local":{"type":"Project"}}}}`, "example.modern", "2.0.0", "nuget"},
+		"obj/project.assets.json": {`{"version":3,"libraries":{"Example.Restored/3.0.0":{"type":"package"},"Local/1.0.0":{"type":"project"}}}`, "example.restored", "3.0.0", "nuget"},
 	}
 	for filename, fixture := range fixtures {
-		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
+		filename := filepath.Join(root, project, filename)
+		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(fixture.body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
