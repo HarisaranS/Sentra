@@ -212,10 +212,16 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			}
 		}
 		if resource.Type == "AWS::S3::Bucket" {
-			var versioning struct{ Status string }
+			var versioning map[string]json.RawMessage
 			rawVersioning := properties["VersioningConfiguration"]
 			missingVersioning := len(rawVersioning) == 0
-			if missingVersioning || json.Unmarshal(rawVersioning, &versioning) == nil && versioning.Status == "Suspended" {
+			if len(rawVersioning) > 0 && json.Unmarshal(rawVersioning, &versioning) == nil {
+				// An intrinsic can supply the entire configuration at deployment.
+				missingVersioning = len(versioning) == 0
+			}
+			var status string
+			_ = json.Unmarshal(versioning["Status"], &status)
+			if missingVersioning || status == "Suspended" {
 				if recordCount(*result) >= maxResultRecords {
 					return fmt.Errorf("%q: CloudFormation findings exceed the record limit", filename)
 				}

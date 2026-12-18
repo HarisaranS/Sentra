@@ -906,6 +906,7 @@ resource "aws_elb" "unknown" {
 
 func TestCloudFormationMissingS3Versioning(t *testing.T) {
 	source := []byte(`{"Resources":{
+		"Empty":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{}}},
 		"Missing":{"Type":"AWS::S3::Bucket","Properties":{}},
 		"Enabled":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":"Enabled"}}},
 		"Deferred":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Ref":"Settings"}}}
@@ -915,14 +916,19 @@ func TestCloudFormationMissingS3Versioning(t *testing.T) {
 		t.Fatal(err)
 	}
 	MapIaCControls(&result)
-	if len(result.Misconfigurations) != 1 {
-		t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
+	want := map[string]bool{
+		"/Resources/Empty/Properties/VersioningConfiguration/Status":   true,
+		"/Resources/Missing/Properties/VersioningConfiguration/Status": true,
 	}
-	finding := result.Misconfigurations[0]
-	if finding.Rule != "cloudformation-s3-versioning-missing" ||
-		finding.Pointer != "/Resources/Missing/Properties/VersioningConfiguration/Status" ||
-		finding.Control == nil || finding.Control.Control != "CT.S3.PR.11" {
-		t.Fatalf("unexpected missing versioning finding: %+v", finding)
+	for _, finding := range result.Misconfigurations {
+		if finding.Rule != "cloudformation-s3-versioning-missing" || !want[finding.Pointer] ||
+			finding.Control == nil || finding.Control.Control != "CT.S3.PR.11" {
+			t.Fatalf("unexpected finding: %+v", finding)
+		}
+		delete(want, finding.Pointer)
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing findings: %v", want)
 	}
 }
 
