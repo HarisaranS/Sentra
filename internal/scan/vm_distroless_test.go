@@ -219,7 +219,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     description: {name: retry, url: "https://pub.dev"}
     version: "3.1.2+1"
 `, "retry", "3.1.2+1", "pub"},
-		"packages.config": {`<packages><package id="Example.Dependency" version="1.2.3" /></packages>`, "example.dependency", "1.2.3", "nuget"},
+		"packages.config":    {`<packages><package id="Example.Dependency" version="1.2.3" /></packages>`, "example.dependency", "1.2.3", "nuget"},
+		"packages.lock.json": {`{"version":1,"dependencies":{"net8.0":{"Example.Modern":{"type":"Direct","resolved":"2.0.0"},"Local":{"type":"Project"}}}}`, "example.modern", "2.0.0", "nuget"},
 	}
 	for filename, fixture := range fixtures {
 		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
