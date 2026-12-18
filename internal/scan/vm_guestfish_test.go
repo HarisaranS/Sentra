@@ -76,3 +76,36 @@ func TestGuestfishDiscoversDistrolessMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestVMApplicationInventoryPythonLockDiscovery(t *testing.T) {
+	ctx := context.Background()
+	const name = "opt/service/pylock.ci.toml"
+	const lock = "lock-version = \"1.0\"\n[[packages]]\nname = \"Demo_Package\"\nversion = \"1.2.3\"\n"
+	directories := map[string][]string{
+		".":           {"opt"},
+		"opt":         {"service"},
+		"opt/service": {"pylock.ci.toml", "pylock.ci.backup.toml", "pylock.bad name.toml"},
+	}
+	data := make(map[string][]byte)
+	err := readVMApplicationInventory(ctx, data, func(dir string) ([]string, error) {
+		return directories[dir], nil
+	}, func(file string) ([]byte, error) {
+		switch file {
+		case name:
+			return []byte(lock), nil
+		case "opt/service/pylock.ci.backup.toml", "opt/service/pylock.bad name.toml":
+			t.Errorf("requested unsupported VM lockfile path %q", file)
+		}
+		return nil, nil
+	}, VMCachePaths{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := vmInventory(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Packages) != 1 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != name {
+		t.Fatalf("unexpected VM inventory: %+v", result.Packages)
+	}
+}
