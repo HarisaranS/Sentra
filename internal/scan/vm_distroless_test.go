@@ -175,11 +175,6 @@ func TestVMProjectStore(t *testing.T) {
 }
 
 func TestVMNamedPythonLockfile(t *testing.T) {
-	for _, tool := range []string{"/usr/sbin/mke2fs", "/usr/sbin/debugfs"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("requires %s", tool)
-		}
-	}
 	root := t.TempDir()
 	const source = "opt/service/pylock.ci.toml"
 	filename := filepath.Join(root, source)
@@ -189,15 +184,53 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 	if err := os.WriteFile(filename, []byte("lock-version = \"1.0\"\n[[packages]]\nname = \"Demo_Package\"\nversion = \"1.2.3\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	image := filepath.Join(t.TempDir(), "root.img")
-	if output, err := exec.Command("/usr/sbin/mke2fs", "-q", "-t", "ext4", "-d", root, image, "16M").CombinedOutput(); err != nil {
-		t.Fatalf("build image: %v: %s", err, output)
+	erofsBuilder, erofsReader := "/usr/bin/mkfs.erofs", "/usr/bin/dump.erofs"
+	if configured := os.Getenv("SENTRA_TEST_MKFS_EROFS"); configured != "" {
+		erofsBuilder = configured
 	}
-	result, err := VMDisk(context.Background(), image, "/usr/sbin/debugfs")
-	if err != nil {
-		t.Fatal(err)
+	if configured := os.Getenv("SENTRA_TEST_DUMP_EROFS"); configured != "" {
+		erofsReader = configured
 	}
-	if len(result.Packages) != 1 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != source {
-		t.Fatalf("unexpected VM inventory: %+v", result.Packages)
+	for _, fixture := range []struct {
+		kind, builder, reader string
+		args                  func(string) []string
+	}{
+		{"ext4", "/usr/sbin/mke2fs", "/usr/sbin/debugfs", func(image string) []string {
+			return []string{"-q", "-t", "ext4", "-d", root, image, "16M"}
+		}},
+		{"squashfs", "/usr/bin/mksquashfs", "/usr/bin/unsquashfs", func(image string) []string {
+			return []string{root, image, "-processors", "1", "-no-progress"}
+		}},
+		{"erofs", erofsBuilder, erofsReader, func(image string) []string {
+			return []string{image, root}
+		}},
+		{"xfs", "/usr/bin/guestfish", "/usr/bin/guestfish", nil},
+		{"btrfs", "/usr/bin/guestfish", "/usr/bin/guestfish", nil},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			for _, tool := range []string{fixture.builder, fixture.reader} {
+				if _, err := exec.LookPath(tool); err != nil {
+					t.Skipf("requires %s", tool)
+				}
+			}
+			image := filepath.Join(t.TempDir(), "root.img")
+			var args []string
+			if fixture.args != nil {
+				args = fixture.args(image)
+			} else {
+				args = []string{"-N", image + "=disk:512M", "mkfs", fixture.kind, "/dev/sda",
+					":", "mount", "/dev/sda", "/", ":", "copy-in", filepath.Join(root, "opt"), "/"}
+			}
+			if output, err := exec.Command(fixture.builder, args...).CombinedOutput(); err != nil {
+				t.Fatalf("build image: %v: %s", err, output)
+			}
+			result, err := VMDiskWithEROFS(context.Background(), image, "/usr/sbin/debugfs", erofsReader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Packages) != 1 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != source {
+				t.Fatalf("unexpected VM inventory: %+v", result.Packages)
+			}
+		})
 	}
 }
