@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -177,7 +178,7 @@ func TestVMProjectStore(t *testing.T) {
 func TestVMApplicationLockfiles(t *testing.T) {
 	root := t.TempDir()
 	const project = "opt/service"
-	if err := os.MkdirAll(filepath.Join(root, project), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, project, "vendor"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	fixtures := map[string]struct{ body, name, version, ecosystem string }{
@@ -211,11 +212,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 		"Gemfile.lock":                {"GEM\n  remote: https://rubygems.org/\n  specs:\n    ruby-example (8.0.0)\n", "ruby-example", "8.0.0", "rubygems"},
 		"gradle.lockfile":             {"org.example:gradle-example:9.0.0=runtimeClasspath\n", "org.example:gradle-example", "9.0.0", "maven"},
 		"buildscript-gradle.lockfile": {"org.example:build-example:10.0.0=classpath\n", "org.example:build-example", "10.0.0", "maven"},
+		"vendor/modules.txt":          {"# example.org/go-module v1.2.3\n## explicit; go 1.24\nexample.org/go-module\n", "example.org/go-module", "1.2.3", "go"},
 	}
 	for filename, fixture := range fixtures {
 		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(root, project, "modules.txt"), []byte("# example.org/unrelated v9.0.0\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	erofsBuilder, erofsReader := "/usr/bin/mkfs.erofs", "/usr/bin/dump.erofs"
 	if configured := os.Getenv("SENTRA_TEST_MKFS_EROFS"); configured != "" {
@@ -270,7 +275,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 			}
 			seen := make(map[string]bool)
 			for _, pkg := range result.Packages {
-				filename := filepath.Base(pkg.Source)
+				filename := strings.TrimPrefix(pkg.Source, project+"/")
 				want, ok := fixtures[filename]
 				if !ok || seen[filename] || pkg.Ecosystem != want.ecosystem || pkg.Name != want.name ||
 					pkg.Version != want.version || pkg.Source != project+"/"+filename {
