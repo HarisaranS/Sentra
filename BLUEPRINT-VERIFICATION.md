@@ -4,7 +4,7 @@ This inventory maps blueprint section 14 to repository evidence. Local suites co
 
 | Blueprint requirement | Evidence and outstanding coverage |
 | --- | --- |
-| Scan targets, scanner classes, and reports | CLI and scanner suites exercise filesystem, Git, container, VM, Kubernetes, SBOM, and IaC entry points, offline advisory matching, secrets, licenses, and reports. Real disk tests verify Cargo, Composer, and Pub lockfiles, legacy NuGet manifests, and Go vendor manifests on ext4, SquashFS, EROFS, XFS, and Btrfs. Exhaustive ecosystem, artifact, and competitor parity remains open. |
+| Scan targets, scanner classes, and reports | CLI and scanner suites exercise filesystem, Git, container, VM, Kubernetes, SBOM, and IaC entry points, offline advisory matching, secrets, licenses, and reports. Real disk tests verify Cargo, Composer, and Pub lockfiles, legacy and modern NuGet lockfiles, and Go vendor manifests on ext4, SquashFS, EROFS, XFS, and Btrfs. Exhaustive ecosystem, artifact, and competitor parity remains open. |
 | Offline operation, custom Rego and secret rules, ignore files, and VEX | Local entry points are implemented. Tests cover rule loading, ignore scope, OpenVEX scope, and SBOM round trips. Live OPA interoperability remains separate from the evaluator harness. |
 | Risk context and runtime correlation | Risk scoring, signed runtime evidence, and fleet correlation have local test coverage. Production eBPF event capture and correlation remain open. |
 | Visual policy builder and approval | Console workflow and governance tests cover independent approvals and digest binding. Hosted identity and policy workflows still need end-to-end validation. |
