@@ -174,20 +174,38 @@ func TestVMProjectStore(t *testing.T) {
 	}
 }
 
-func TestVMNamedPythonLockfile(t *testing.T) {
+func TestVMPythonLockfiles(t *testing.T) {
 	root := t.TempDir()
-	const source = "opt/service/pylock.ci.toml"
-	filename := filepath.Join(root, source)
-	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+	const project = "opt/service"
+	if err := os.MkdirAll(filepath.Join(root, project), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filename, []byte("lock-version = \"1.0\"\n[[packages]]\nname = \"Demo_Package\"\nversion = \"1.2.3\"\n"), 0600); err != nil {
-		t.Fatal(err)
+	fixtures := map[string]struct{ body, name, version string }{
+		"pylock.ci.toml": {`lock-version = "1.0"
+[[packages]]
+name = "Demo_Package"
+version = "1.2.3"
+`, "demo-package", "1.2.3"},
+		"uv.lock": {`version = 1
+[[package]]
+name = "uv-example"
+version = "2.0.0"
+source = { registry = "https://pypi.org/simple" }
+`, "uv-example", "2.0.0"},
+		"poetry.lock": {`[[package]]
+name = "Poetry_Example"
+version = "3.0.0"
+[metadata]
+lock-version = "2.1"
+`, "poetry-example", "3.0.0"},
+		"Pipfile.lock": {`{"_meta":{"pipfile-spec":6,"sources":[{"name":"pypi","url":"https://pypi.org/simple"}]},
+"default":{"Pipenv_Example":{"version":"==4.0.0"}}}`, "pipenv-example", "4.0.0"},
+		"requirements.txt": {"Requirements_Example==5.0.0\nignored>=1.0\n", "requirements-example", "5.0.0"},
 	}
-	const uvSource = "opt/service/uv.lock"
-	uv := []byte("version = 1\n[[package]]\nname = \"uv-example\"\nversion = \"2.0.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n")
-	if err := os.WriteFile(filepath.Join(root, uvSource), uv, 0600); err != nil {
-		t.Fatal(err)
+	for filename, fixture := range fixtures {
+		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	erofsBuilder, erofsReader := "/usr/bin/mkfs.erofs", "/usr/bin/dump.erofs"
 	if configured := os.Getenv("SENTRA_TEST_MKFS_EROFS"); configured != "" {
@@ -237,9 +255,18 @@ func TestVMNamedPythonLockfile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(result.Packages) != 2 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != source ||
-				result.Packages[1].Name != "uv-example" || result.Packages[1].Source != uvSource {
+			if len(result.Packages) != len(fixtures) {
 				t.Fatalf("unexpected VM inventory: %+v", result.Packages)
+			}
+			seen := make(map[string]bool)
+			for _, pkg := range result.Packages {
+				filename := filepath.Base(pkg.Source)
+				want, ok := fixtures[filename]
+				if !ok || seen[filename] || pkg.Ecosystem != "pypi" || pkg.Name != want.name ||
+					pkg.Version != want.version || pkg.Source != project+"/"+filename {
+					t.Fatalf("unexpected VM package: %+v", pkg)
+				}
+				seen[filename] = true
 			}
 		})
 	}
