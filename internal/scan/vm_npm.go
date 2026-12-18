@@ -90,12 +90,16 @@ func isVMNPMLockMarker(name string) bool {
 	return name == path.Base(name) && isNPMLock(name)
 }
 
+func isVMPythonLock(name string) bool {
+	return vmStoreComponent.MatchString(name) && isPylockName(name)
+}
+
 func isVMInventoryMarker(name string) bool {
-	return name == pnpmWorkspaceMarker || name == "package.json" || isVMNPMLockMarker(name) || strings.EqualFold(name, nugetConfigName)
+	return name == pnpmWorkspaceMarker || name == "package.json" || isVMNPMLockMarker(name) || isVMPythonLock(name) || strings.EqualFold(name, nugetConfigName)
 }
 
 type vmApplicationFiles struct {
-	workspaces, configs, npmLocks, npmProjects []string
+	workspaces, configs, lockfiles, npmProjects []string
 }
 
 // Discovery visits a bounded set of directories for package-manager metadata.
@@ -118,8 +122,8 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			if isVMNPMLockMarker(name) {
-				discovered.npmLocks = append(discovered.npmLocks, path.Join(dir.name, name))
+			if isVMNPMLockMarker(name) || isVMPythonLock(name) {
+				discovered.lockfiles = append(discovered.lockfiles, path.Join(dir.name, name))
 			}
 			if name == "package.json" {
 				discovered.npmProjects = append(discovered.npmProjects, dir.name)
@@ -162,18 +166,20 @@ func readVMApplicationInventory(ctx context.Context, data map[string][]byte, lis
 	}
 	projects := discovered.npmProjects
 	remaining := 2 * maxLockBytes
-	for _, name := range discovered.npmLocks {
+	for _, name := range discovered.lockfiles {
 		raw, err := read(name)
 		if err != nil {
 			return err
 		}
 		if len(raw) > remaining {
-			return errors.New("VM npm lockfiles exceed the cumulative size limit")
+			return errors.New("VM application lockfiles exceed the cumulative size limit")
 		}
 		if raw != nil {
 			remaining -= len(raw)
 			data[name] = raw
-			projects = append(projects, path.Dir(name))
+			if isNPMLock(name) {
+				projects = append(projects, path.Dir(name))
+			}
 		}
 	}
 	for _, name := range vmNPMRoots {

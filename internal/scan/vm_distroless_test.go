@@ -173,3 +173,31 @@ func TestVMProjectStore(t *testing.T) {
 		}
 	}
 }
+
+func TestVMNamedPythonLockfile(t *testing.T) {
+	for _, tool := range []string{"/usr/sbin/mke2fs", "/usr/sbin/debugfs"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("requires %s", tool)
+		}
+	}
+	root := t.TempDir()
+	const source = "opt/service/pylock.ci.toml"
+	filename := filepath.Join(root, source)
+	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filename, []byte("lock-version = \"1.0\"\n[[packages]]\nname = \"Demo_Package\"\nversion = \"1.2.3\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(t.TempDir(), "root.img")
+	if output, err := exec.Command("/usr/sbin/mke2fs", "-q", "-t", "ext4", "-d", root, image, "16M").CombinedOutput(); err != nil {
+		t.Fatalf("build image: %v: %s", err, output)
+	}
+	result, err := VMDisk(context.Background(), image, "/usr/sbin/debugfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Packages) != 1 || result.Packages[0].Name != "demo-package" || result.Packages[0].Source != source {
+		t.Fatalf("unexpected VM inventory: %+v", result.Packages)
+	}
+}
