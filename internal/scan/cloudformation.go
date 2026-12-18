@@ -213,13 +213,19 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 		}
 		if resource.Type == "AWS::S3::Bucket" {
 			var versioning struct{ Status string }
-			if json.Unmarshal(properties["VersioningConfiguration"], &versioning) == nil && versioning.Status == "Suspended" {
+			rawVersioning := properties["VersioningConfiguration"]
+			missingVersioning := len(rawVersioning) == 0
+			if missingVersioning || json.Unmarshal(rawVersioning, &versioning) == nil && versioning.Status == "Suspended" {
 				if recordCount(*result) >= maxResultRecords {
 					return fmt.Errorf("%q: CloudFormation findings exceed the record limit", filename)
 				}
+				rule, message := "cloudformation-s3-versioning-suspended", "S3 bucket versioning is explicitly suspended."
+				if missingVersioning {
+					rule, message = "cloudformation-s3-versioning-missing", "S3 bucket versioning is not configured."
+				}
 				result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
-					Rule: "cloudformation-s3-versioning-suspended", Path: filename, Pointer: pointer + "VersioningConfiguration/Status",
-					Document: document, Severity: "medium", Message: "S3 bucket versioning is explicitly suspended.",
+					Rule: rule, Path: filename, Pointer: pointer + "VersioningConfiguration/Status",
+					Document: document, Severity: "medium", Message: message,
 				})
 			}
 			properties = nil

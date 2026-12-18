@@ -903,3 +903,25 @@ resource "aws_elb" "unknown" {
 		})
 	}
 }
+
+func TestCloudFormationMissingS3Versioning(t *testing.T) {
+	source := []byte(`{"Resources":{
+		"Missing":{"Type":"AWS::S3::Bucket","Properties":{}},
+		"Enabled":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":"Enabled"}}},
+		"Deferred":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Ref":"Settings"}}}
+	}}`)
+	var result Result
+	if err := analyzeIaC("stack.json", source, &result); err != nil {
+		t.Fatal(err)
+	}
+	MapIaCControls(&result)
+	if len(result.Misconfigurations) != 1 {
+		t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
+	}
+	finding := result.Misconfigurations[0]
+	if finding.Rule != "cloudformation-s3-versioning-missing" ||
+		finding.Pointer != "/Resources/Missing/Properties/VersioningConfiguration/Status" ||
+		finding.Control == nil || finding.Control.Control != "CT.S3.PR.11" {
+		t.Fatalf("unexpected missing versioning finding: %+v", finding)
+	}
+}

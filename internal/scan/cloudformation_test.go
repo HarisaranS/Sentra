@@ -23,8 +23,9 @@ func TestCloudFormationInfrastructure(t *testing.T) {
 		t.Fatal(err)
 	}
 	findings := report.Misconfigurations
-	if len(findings) != 2 || findings[0].Pointer != "/Resources/Bucket/Properties/PublicAccessBlockConfiguration/BlockPublicPolicy" ||
-		findings[1].Rule != "cloudformation-public-rds" || findings[1].Document != 1 {
+	if len(findings) != 3 || findings[0].Rule != "cloudformation-s3-versioning-missing" ||
+		findings[1].Pointer != "/Resources/Bucket/Properties/PublicAccessBlockConfiguration/BlockPublicPolicy" ||
+		findings[2].Rule != "cloudformation-public-rds" || findings[2].Document != 1 {
 		t.Fatalf("unexpected findings: %+v", findings)
 	}
 }
