@@ -92,7 +92,7 @@ func isVMNPMLockMarker(name string) bool {
 
 func isVMAdditionalLockfile(name string) bool {
 	switch name {
-	case "Cargo.lock", "composer.lock", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt":
+	case "Cargo.lock", "composer.lock", "Gemfile.lock", "gradle.lockfile", "buildscript-gradle.lockfile", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt":
 		return true
 	default:
 		return vmStoreComponent.MatchString(name) && isPylockName(name)

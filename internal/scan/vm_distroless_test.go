@@ -207,7 +207,10 @@ name = "cargo-example"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 `, "cargo-example", "6.0.0", "crates.io"},
-		"composer.lock": {`{"packages":[{"name":"example/package","version":"v7.0.0"}],"packages-dev":[]}`, "example/package", "7.0.0", "packagist"},
+		"composer.lock":               {`{"packages":[{"name":"example/package","version":"v7.0.0"}],"packages-dev":[]}`, "example/package", "7.0.0", "packagist"},
+		"Gemfile.lock":                {"GEM\n  remote: https://rubygems.org/\n  specs:\n    ruby-example (8.0.0)\n", "ruby-example", "8.0.0", "rubygems"},
+		"gradle.lockfile":             {"org.example:gradle-example:9.0.0=runtimeClasspath\n", "org.example:gradle-example", "9.0.0", "maven"},
+		"buildscript-gradle.lockfile": {"org.example:build-example:10.0.0=classpath\n", "org.example:build-example", "10.0.0", "maven"},
 	}
 	for filename, fixture := range fixtures {
 		if err := os.WriteFile(filepath.Join(root, project, filename), []byte(fixture.body), 0600); err != nil {
