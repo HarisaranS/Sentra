@@ -229,7 +229,7 @@ func guestfishInventory(ctx context.Context, input io.Writer, lines *bufio.Scann
 				return nil, err
 			}
 			for index, base := range names {
-				if !isVMInventoryMarker(base) {
+				if !isVMApplicationFile(name, base) {
 					continue
 				}
 				state, err := query("is-file " + remote + "/" + base + " followsymlinks:false")

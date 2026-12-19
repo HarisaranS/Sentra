@@ -137,7 +137,7 @@ func listVMExtNPMDirectory(ctx context.Context, executable string, file *os.File
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		fields := strings.Split(line, "/")
 		if len(fields) == 8 && (strings.HasPrefix(fields[2], "040") ||
-			(strings.HasPrefix(fields[2], "100") && isVMInventoryMarker(fields[5]))) {
+			(strings.HasPrefix(fields[2], "100") && isVMApplicationFile(name, fields[5]))) {
 			names = append(names, fields[5])
 		}
 	}

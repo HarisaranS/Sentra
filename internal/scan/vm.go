@@ -217,7 +217,7 @@ func scanVMFilesystem(ctx context.Context, kind, executable, erofs, guestfish st
 		}
 		var names []string
 		for _, entry := range entries {
-			if entry.directory || isVMInventoryMarker(entry.name) {
+			if entry.directory || isVMApplicationFile(name, entry.name) {
 				names = append(names, entry.name)
 			}
 		}
@@ -293,7 +293,7 @@ func vmInventory(ctx context.Context, data map[string][]byte) (Result, error) {
 			result.Packages = append(result.Packages, packages...)
 			npmGraph.observeArtifact(name, data[name], false)
 		}
-		if isGoVendor(name) || isVMAdditionalLockfile(path.Base(name)) || isLegacyGradleLockfile(name) || isComposerInventory(name) {
+		if isGoVendor(name) || isVMAdditionalLockfile(path.Base(name)) || isLegacyGradleLockfile(name) || isComposerInventory(name) || isCondaInventory(name) {
 			parse := additionalPackages
 			if isGoVendor(name) {
 				parse = func(source string, raw []byte) ([]Package, error) { return goVendor(raw, source) }

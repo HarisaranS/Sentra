@@ -239,6 +239,7 @@ packages:
 `, "pnpm-example", "1.2.3", "npm"},
 		"gradle/dependency-locks/runtime.lockfile": {"org.example:legacy:1.2.3\n", "org.example:legacy", "1.2.3", "maven"},
 		"vendor/composer/installed.json":           {`{"packages":[{"name":"example/installed","version":"v1.4.0"}]}`, "example/installed", "1.4.0", "packagist"},
+		"conda-meta/tzdata-2026e-h5d301ff_0.json":  {`{"name":"tzdata","version":"2026e","build":"h5d301ff_0","subdir":"noarch"}`, "tzdata", "2026e", "conda"},
 	}
 	for filename, fixture := range fixtures {
 		filename := filepath.Join(root, project, filename)

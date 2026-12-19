@@ -100,8 +100,17 @@ func isVMAdditionalLockfile(name string) bool {
 }
 
 func isVMInventoryMarker(name string) bool {
-	return name == pnpmWorkspaceMarker || name == "package.json" || name == "modules.txt" || name == "installed.json" || isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || strings.EqualFold(name, nugetConfigName) ||
-		vmStoreComponent.MatchString(name) && strings.HasSuffix(name, ".lockfile")
+	return name == pnpmWorkspaceMarker || name == "package.json" ||
+		isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || strings.EqualFold(name, nugetConfigName)
+}
+
+func isVMApplicationFile(dir, name string) bool {
+	if !vmStoreComponent.MatchString(name) || name == "." || name == ".." {
+		return false
+	}
+	filename := path.Join(dir, name)
+	return isVMInventoryMarker(name) || isGoVendor(filename) || isLegacyGradleLockfile(filename) ||
+		isComposerInventory(filename) || isCondaInventory(filename)
 }
 
 type vmApplicationFiles struct {
@@ -132,7 +141,7 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 				continue
 			}
 			filename := path.Join(dir.name, name)
-			if isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || isGoVendor(filename) || isLegacyGradleLockfile(filename) || isComposerInventory(filename) {
+			if isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || isGoVendor(filename) || isLegacyGradleLockfile(filename) || isComposerInventory(filename) || isCondaInventory(filename) {
 				discovered.lockfiles = append(discovered.lockfiles, filename)
 			}
 			if name == "package.json" {
@@ -153,7 +162,7 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 				break
 			}
 			if !vmStoreComponent.MatchString(base) || strings.HasPrefix(base, ".") ||
-				base == "node_modules" || isVMInventoryMarker(base) {
+				base == "node_modules" || isVMApplicationFile(dir.name, base) {
 				continue
 			}
 			name := path.Join(dir.name, base)
