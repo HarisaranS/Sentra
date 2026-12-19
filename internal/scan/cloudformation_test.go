@@ -33,6 +33,7 @@ func TestCloudFormationInfrastructure(t *testing.T) {
 func TestCloudFormationVersioningControl(t *testing.T) {
 	var result Result
 	template := []byte(`{"Resources":{
+		"Invalid":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":"Off"}}},
 		"Suspended":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":"Suspended"}}},
 		"Intrinsic":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":{"Ref":"Mode"}}}},
 		"Enabled":{"Type":"AWS::S3::Bucket","Properties":{"VersioningConfiguration":{"Status":"Enabled"}}}
@@ -42,8 +43,12 @@ func TestCloudFormationVersioningControl(t *testing.T) {
 	}
 	MapIaCControls(&result)
 	findings := result.Misconfigurations
-	if len(findings) != 1 || findings[0].Pointer != "/Resources/Suspended/Properties/VersioningConfiguration/Status" ||
-		findings[0].Control == nil || findings[0].Control.Control != "CT.S3.PR.11" {
+	if len(findings) != 2 {
 		t.Fatalf("unexpected versioning findings: %+v", findings)
+	}
+	for i, rule := range []string{"cloudformation-s3-versioning-invalid", "cloudformation-s3-versioning-suspended"} {
+		if findings[i].Rule != rule || findings[i].Control == nil || findings[i].Control.Control != "CT.S3.PR.11" {
+			t.Fatalf("unexpected versioning finding: %+v", findings[i])
+		}
 	}
 }

@@ -221,11 +221,15 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			}
 			var status string
 			_ = json.Unmarshal(versioning["Status"], &status)
-			if missingVersioning || status == "Suspended" {
+			literalStatus := bytes.HasPrefix(bytes.TrimSpace(versioning["Status"]), []byte(`"`))
+			if missingVersioning || (literalStatus && status != "Enabled") {
 				if recordCount(*result) >= maxResultRecords {
 					return fmt.Errorf("%q: CloudFormation findings exceed the record limit", filename)
 				}
 				rule, message := "cloudformation-s3-versioning-suspended", "S3 bucket versioning is explicitly suspended."
+				if status != "Suspended" && !missingVersioning {
+					rule, message = "cloudformation-s3-versioning-invalid", "S3 bucket versioning status must be Enabled."
+				}
 				if missingVersioning {
 					rule, message = "cloudformation-s3-versioning-missing", "S3 bucket versioning is not configured."
 				}
