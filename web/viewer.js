@@ -149,6 +149,8 @@ const configurations = {
   staged: ["Git repository directory", "Scan added or changed files in the Git index."],
   changes: ["Git repository directory", "Scan changed files between two local Git revisions.",
     [["from", "Base revision (required)", "main", true], ["to", "Target revision", "HEAD"]]],
+  "docker-local": ["Docker image reference", "Scan an existing image using the dashboard host’s Docker connection."],
+  "docker-pull": ["Registry image reference", "Pull the image into Docker, then scan it. The pulled image stays in Docker."],
   image: ["Image archive or OCI directory", "Use a local Docker or OCI archive or an OCI layout. Registry URLs are not image scan inputs.",
     [["ref", "Image tag", "app:latest"], ["platform", "Platform", "linux/amd64"]]],
   rootfs: ["Root filesystem directory", "Use an unpacked Linux root filesystem directory."],
@@ -169,8 +171,14 @@ function configureScan() {
   byID("target-label").textContent = label;
   byID("target-help").textContent = help;
   target.type = kind.value === "github" ? "url" : "text";
-  target.placeholder = kind.value === "github" ? "https://github.com/owner/repository" :
-    kind.value === "kubernetes-live" ? "kind-sentra" : "/absolute/path";
+  const placeholders = {
+    github: "https://github.com/owner/repository",
+    "docker-local": "frikky/shuffle:app_sdk",
+    "docker-pull": "frikky/shuffle:app_sdk",
+    "kubernetes-live": "kind-sentra",
+  };
+  target.placeholder = placeholders[kind.value] ?? "/absolute/path";
+  byID("run-scan").textContent = kind.value === "docker-pull" ? "Pull and scan" : "Run scan";
   target.value = "";
   byID("scan-options").replaceChildren(...fields.map(([name, title, placeholder, required, checkbox]) => {
     const field = document.createElement("input");

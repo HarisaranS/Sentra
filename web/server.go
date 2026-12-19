@@ -47,7 +47,7 @@ func Serve(ctx context.Context, db string, output io.Writer, run scanRunner) err
 	const addr = "127.0.0.1:8765"
 	server := &http.Server{
 		Addr: addr, Handler: handler(addr, db, run), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second,
+		ReadTimeout: 10 * time.Second, WriteTimeout: 6 * time.Minute, IdleTimeout: 30 * time.Second,
 		BaseContext: func(_ net.Listener) context.Context { return ctx },
 	}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
@@ -94,7 +94,11 @@ func handler(addr, db string, run scanRunner) http.Handler {
 			http.Error(w, "A scan is already running.", http.StatusTooManyRequests)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		timeout := 2 * time.Minute
+		if isDockerScan(input.Kind) {
+			timeout = 5 * time.Minute
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		if repo != "" {
 			clone, cleanup, err := cloneRepository(ctx, repo)
@@ -104,6 +108,15 @@ func handler(addr, db string, run scanRunner) http.Handler {
 			}
 			defer cleanup()
 			args[len(args)-1] = clone
+		}
+		if isDockerScan(input.Kind) {
+			archive, cleanup, err := exportDockerImage(ctx, args[len(args)-1], input.Kind == "docker-pull")
+			if err != nil {
+				writeScanError(w, ctx, err.Error())
+				return
+			}
+			defer cleanup()
+			args[len(args)-1] = archive
 		}
 		var output, diagnostic bytes.Buffer
 		if run(ctx, args, &output, &diagnostic) != 0 {
@@ -180,6 +193,11 @@ func (input scanRequest) arguments(db string) ([]string, string, error) {
 		}
 		add("--from", input.From)
 		add("--to", input.To)
+	case "docker-local", "docker-pull":
+		if len(target) > 400 || !dockerReference.MatchString(target) {
+			return nil, "", errors.New("Enter a Docker image reference such as frikky/shuffle:app_sdk.")
+		}
+		command = "image"
 	case "image":
 		add("--ref", input.Ref)
 		add("--platform", input.Platform)
@@ -197,7 +215,7 @@ func (input scanRequest) arguments(db string) ([]string, string, error) {
 	default:
 		return nil, "", errors.New("Choose a supported scan type.")
 	}
-	if repo == "" && input.Kind != "kubernetes-live" && !filepath.IsAbs(target) {
+	if repo == "" && input.Kind != "kubernetes-live" && !isDockerScan(input.Kind) && !filepath.IsAbs(target) {
 		return nil, "", errors.New("Enter an absolute path on the machine running Sentra.")
 	}
 	add("--db", db)

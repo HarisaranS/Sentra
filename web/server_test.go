@@ -84,3 +84,23 @@ func TestScanModes(t *testing.T) {
 		})
 	}
 }
+
+func TestDockerScanArguments(t *testing.T) {
+	for _, kind := range []string{"docker-local", "docker-pull"} {
+		for _, target := range []string{
+			"frikky/shuffle:app_sdk",
+			"registry.example.com:5000/team/app:v1",
+			"frikky/shuffle@sha256:73ba0b194479fff3297b8da2524f95231a953c7f8461f728a4c49cb82ab4efbb",
+		} {
+			args, repo, err := (scanRequest{Kind: kind, Target: target, Ref: "ignored"}).arguments("/tmp/db.json")
+			if err != nil || repo != "" || strings.Join(args, " ") != "image --format=cyclonedx --db=/tmp/db.json -- "+target {
+				t.Errorf("%s %s: args = %q, repo = %q, err = %v", kind, target, args, repo, err)
+			}
+		}
+		for _, target := range []string{"--help", "https://example.com/app", "/tmp/image.tar", "image latest", "image;ls"} {
+			if _, _, err := (scanRequest{Kind: kind, Target: target}).arguments(""); err == nil {
+				t.Errorf("%s unexpectedly accepted %q", kind, target)
+			}
+		}
+	}
+}

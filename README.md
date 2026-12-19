@@ -36,3 +36,5 @@ Replace `./project` with the directory you want to scan.
 ```
 
 Open [Sentra Dashboard](http://127.0.0.1:8765), choose a scan type, run it, and download its CycloneDX SBOM. Use a public GitHub URL, an absolute local path, or a Kubernetes context, depending on the scan type. Omit `--db` for inventory, secret, and configuration checks without advisory matching. You can also open a local JSON report or SBOM.
+
+For an image such as `frikky/shuffle:app_sdk`, choose **Local Docker image** or **Pull and scan Docker image**. The dashboard uses your Docker connection and removes the temporary scan archive. Pulled images stay in Docker.
