@@ -225,6 +225,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 		"publish/app.deps.json":   {`{"runtimeTarget":{"name":"net9/linux-x64"},"targets":{"net9/linux-x64":{"Example.Runtime/4.0.0":{}},"net9/win-x64":{"Other/1.0.0":{}}},"libraries":{"Example.Runtime/4.0.0":{"type":"package"},"Other/1.0.0":{"type":"package"}}}`, "example.runtime", "4.0.0", "nuget"},
 		"deno.lock":               {`{"version":"2","npm":{"packages":{"nanoid@3.3.4":{"integrity":"sha512-abc"}}}}`, "nanoid", "3.3.4", "npm"},
 		"bun.lock":                {`{"lockfileVersion":1,"packages":{"example":["example@1.2.3","https://registry.npmjs.org/example/-/example-1.2.3.tgz",{},"sha512-test"]}}`, "example", "1.2.3", "npm"},
+		"Package.resolved":        {`{"version":3,"pins":[{"kind":"remoteSourceControl","location":"https://github.com/Example/Library.git","state":{"version":"1.2.3"}}]}`, "https://github.com/example/library", "1.2.3", "swifturl"},
+		"yarn.lock": {`# yarn lockfile v1
+
+yarn-example@^1.0.0:
+  version "1.2.3"
+  resolved "https://registry.yarnpkg.com/yarn-example/-/yarn-example-1.2.3.tgz"
+`, "yarn-example", "1.2.3", "npm"},
+		"pnpm-lock.yaml": {`lockfileVersion: '9.0'
+packages:
+  pnpm-example@1.2.3:
+    resolution: {integrity: sha512-test}
+`, "pnpm-example", "1.2.3", "npm"},
 	}
 	for filename, fixture := range fixtures {
 		filename := filepath.Join(root, project, filename)
