@@ -213,9 +213,14 @@ func sendChatMessage(ctx context.Context, client *http.Client, target *url.URL, 
 	var payload any
 	switch provider {
 	case "slack":
+		// Slack treats angle-bracket sequences as mentions and links.
+		text := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(message)
 		payload = struct {
-			Text string `json:"text"`
-		}{message}
+			Text        string `json:"text"`
+			Markdown    bool   `json:"mrkdwn"`
+			UnfurlLinks bool   `json:"unfurl_links"`
+			UnfurlMedia bool   `json:"unfurl_media"`
+		}{Text: text}
 	case "teams":
 		payload = struct {
 			Type    string `json:"@type"`

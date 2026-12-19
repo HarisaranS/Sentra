@@ -102,13 +102,14 @@ func TestSlackChatWebhookFormatsEventsWithoutGenericSignature(t *testing.T) {
 		body, err := io.ReadAll(req.Body)
 		if err != nil || req.Method != http.MethodPost || req.Header.Get("Content-Type") != "application/json" ||
 			req.Header.Get("X-Sentra-Signature") != "" || req.Header.Get("Idempotency-Key") != "" ||
-			!strings.Contains(string(body), `"text":"Sentra event: scan.completed\nID: scan-123"`) {
+			!strings.Contains(string(body), `"text":"Sentra event: scan.completed\nID: scan-123\u0026lt;!channel\u0026gt;"`) ||
+			!strings.Contains(string(body), `"mrkdwn":false`) || strings.Contains(string(body), "not forwarded") {
 			t.Errorf("unexpected Slack request: headers=%v body=%s", req.Header, body)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	}))
 	if err := sendChatEvent(context.Background(), client, target, "slack",
-		[]byte(`{"type":"scan.completed","id":"scan-123","data":{"secret":"not forwarded"}}`)); err != nil {
+		[]byte(`{"type":"scan.completed","id":"scan-123<!channel>","data":{"secret":"not forwarded"}}`)); err != nil {
 		t.Fatal(err)
 	}
 }
