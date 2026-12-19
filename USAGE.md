@@ -497,11 +497,7 @@ Use `GET /v1/agents/node-a` or the administrator’s Managed agents tab to inspe
 
 In the agent config set `"managed_tenant": "example"` and omit `token_file`. The agent authenticates with its client certificate, polls the policy before each capture, and applies only the intersection with its local digest allowlist. A remote policy can slow collection. Local PID files, mode, and the minimum interval are still controlled on the host. Collection pauses when policy retrieval fails. Queued captures remain on disk while the policy is disabled and may be retried when re-enabled.
 
-To exercise a real eBPF attachment, run the following on a Linux host where the test runner can attach bpftrace to syscall tracepoints. It starts a temporary process that performs file-backed executable mappings and asserts that the tracer sees them.
-
-```sh
-SENTRA_LIVE_EBPF_TEST=1 go test ./internal/runtimeobs -run '^TestLiveEBPFFileBackedMmap$' -count=1
-```
+Run the [live eBPF smoke test](README.md#verify-live-ebpf) on a Linux host where bpftrace can attach to syscall tracepoints. The test starts a temporary process that performs file-backed executable mappings and checks that the tracer records them.
 
 ## Prepare and apply remediation
 

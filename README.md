@@ -25,6 +25,22 @@ Local file scans use absolute paths on the machine running Sentra. Git scans req
 
 Live Kubernetes scans use the kubeconfig and read permissions of the dashboard process. Choose a namespace, leave it blank to use the context default, or select **All namespaces**. Sentra lists workloads without changing them.
 
+## Verify live eBPF
+
+On a Linux host with `bpftrace`, syscall tracepoints, and working `sudo`, run this from the checkout. It builds the test as your user and elevates only the test process.
+
+```sh
+(
+  sentra_ebpf_dir="$(mktemp -d /tmp/sentra-ebpf.XXXXXX)" || exit 1
+  trap 'rm -rf -- "$sentra_ebpf_dir"' EXIT
+  go test -c -o "$sentra_ebpf_dir/runtimeobs.test" ./internal/runtimeobs &&
+    sudo -- env -u SENTRA_LIVE_EBPF_HELPER SENTRA_LIVE_EBPF_TEST=1 \
+      "$sentra_ebpf_dir/runtimeobs.test" -test.run '^TestLiveEBPFFileBackedMmap$' -test.count=1 -test.v
+)
+```
+
+A pass confirms the tracer captured file-backed executable mappings from the test process.
+
 ## CLI and deployment
 
 ```sh
