@@ -923,6 +923,9 @@ func TestCloudFormationMissingS3Versioning(t *testing.T) {
 		"/Resources/NullStatus/Properties/VersioningConfiguration/Status": true,
 	}
 	for _, finding := range result.Misconfigurations {
+		if finding.Rule == "cloudformation-s3-public-access-block" {
+			continue
+		}
 		if finding.Rule != "cloudformation-s3-versioning-missing" || !want[finding.Pointer] ||
 			finding.Control == nil || finding.Control.Control != "CT.S3.PR.11" {
 			t.Fatalf("unexpected finding: %+v", finding)

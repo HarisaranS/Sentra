@@ -239,8 +239,16 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 				})
 			}
 			properties = nil
-			// An intrinsic can supply the whole object. Only literal flags are checked.
 			_ = json.Unmarshal(resource.Properties["PublicAccessBlockConfiguration"], &properties)
+			if len(properties) == 1 {
+				deferred := false
+				for key := range properties {
+					deferred = key == "Ref" || strings.HasPrefix(key, "Fn::")
+				}
+				if deferred {
+					continue
+				}
+			}
 			pointer += "PublicAccessBlockConfiguration/"
 		}
 		if resource.Type == "AWS::CloudTrail::Trail" {
@@ -264,7 +272,10 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			if rule.id == "s3-public-access-block" {
 				// CloudFormation intrinsics are objects. Literal values must be boolean true.
 				literal := bytes.TrimSpace(rawValue)
-				if len(literal) > 0 && literal[0] != '{' && !bytes.Equal(literal, []byte("true")) &&
+				if len(literal) == 0 {
+					unsafe = true
+					message = "S3 public access block flag is missing and must be set to boolean true."
+				} else if literal[0] != '{' && !bytes.Equal(literal, []byte("true")) &&
 					!bytes.Equal(literal, []byte("false")) {
 					unsafe = true
 					message = "S3 public access block flags must be set to boolean true."
