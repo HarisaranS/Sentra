@@ -1,40 +1,35 @@
 # Sentra
 
-Sentra scans software dependencies, artifacts, secrets, and infrastructure. It also provides runtime monitoring and a self-hosted control plane.
+Sentra scans software dependencies, secrets, infrastructure, and release artifacts. It can match known vulnerabilities offline and export a software bill of materials (SBOM).
 
-## Build and scan
+## Run the dashboard
 
-Requires Go 1.26.12 or later. Git scans also require Git.
-
-```sh
-CGO_ENABLED=0 go build -trimpath -o sentra ./cmd/sentra
-./sentra --help
-./sentra fs --format json ./project > /tmp/sentra-report.json
-```
-
-Replace `./project` with the directory you want to scan.
-
-## Verify
+From the Sentra checkout, with Go 1.26.12 or later:
 
 ```sh
-./deploy/ci/check-release.sh
-```
-
-## Use Sentra
-
-- [All commands and examples](USAGE.md#feature-and-command-guide)
-- [Advisory updates and offline matching](USAGE.md#sync-and-match-advisories)
-- [Helm deployment](USAGE.md#deploy-the-control-plane-with-helm) and [systemd services](USAGE.md#install-and-verify-systemd-services)
-- [Runtime and eBPF](USAGE.md#observe-a-process-and-correlate-go-findings)
-- [CI integrations](USAGE.md#run-sentra-in-ci), [SDKs](USAGE.md#use-a-project-api-sdk), and [VS Code](sdk/vscode/README.md)
-
-## Scan from your browser
-
-```sh
-./sentra sync-db --output /tmp/sentra-advisories.json
+CGO_ENABLED=0 go build -trimpath -o sentra ./cmd/sentra &&
+./sentra sync-db --output /tmp/sentra-advisories.json &&
 ./sentra dashboard --db /tmp/sentra-advisories.json
 ```
 
-Open [Sentra Dashboard](http://127.0.0.1:8765), choose a scan type, run it, and download its CycloneDX SBOM. Use a public GitHub URL, an absolute local path, or a Kubernetes context, depending on the scan type. Omit `--db` for inventory, secret, and configuration checks without advisory matching. You can also open a local JSON report or SBOM.
+Open [Sentra Dashboard](http://127.0.0.1:8765). Choose a target, run the scan, then download the JSON findings report or CycloneDX SBOM.
 
-For an image such as `frikky/shuffle:app_sdk`, choose **Local Docker image** or **Pull and scan Docker image**. The dashboard uses your Docker connection and removes the temporary scan archive. Pulled images stay in Docker.
+| Try | Scan inputs |
+| --- | --- |
+| Public GitHub repository | `https://github.com/HarisaranS/Browser_based_Parser` |
+| Local Docker image | `frikky/shuffle:app_sdk` if the image is already in Docker |
+| Pull and scan Docker image | `frikky/shuffle:app_sdk` to download it first |
+
+Local file scans use absolute paths on the machine running Sentra. Git scans require Git. Direct image scans require access to Docker. The default advisory sync covers npm and Go. See the [feed guide](USAGE.md#sync-and-match-advisories) for other ecosystems. Run `./sentra dashboard` for scans without advisory matching.
+
+## CLI and deployment
+
+```sh
+./sentra --help
+./sentra fs --format json . > /tmp/sentra-report.json
+./deploy/ci/check-release.sh
+```
+
+- [Scan commands, policy, and SBOMs](USAGE.md#feature-and-command-guide)
+- [Helm](USAGE.md#deploy-the-control-plane-with-helm), [systemd](USAGE.md#install-and-verify-systemd-services), and [runtime monitoring](USAGE.md#observe-a-process-and-correlate-go-findings)
+- [CI integrations](USAGE.md#run-sentra-in-ci), [SDKs](USAGE.md#use-a-project-api-sdk), and [VS Code](sdk/vscode/README.md)

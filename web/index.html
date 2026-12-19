@@ -62,7 +62,10 @@
       <dl id="metrics"></dl>
       <div class="panel records">
         <div class="toolbar">
-          <button id="download" type="button" hidden>Download CycloneDX SBOM</button>
+          <div class="downloads">
+            <button id="download-report" type="button" hidden>Download JSON report</button>
+            <button id="download" type="button" hidden>Download CycloneDX SBOM</button>
+          </div>
           <label>View <select id="section"></select></label>
           <label>Filter <input id="search" type="search" placeholder="Package, version, or advisory"></label>
         </div>

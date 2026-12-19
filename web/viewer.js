@@ -114,6 +114,7 @@ function render() {
 fileInput.addEventListener("change", async () => {
   const file = fileInput.files[0];
   if (!file) return;
+  setDownloads();
   const request = ++selection;
   byID("report").hidden = true;
   byID("status").textContent = "Reading " + file.name + "…";
@@ -139,7 +140,16 @@ next.addEventListener("click", () => { currentPage++; render(); });
 
 const scanForm = byID("repo-scan");
 const download = byID("download");
+const downloadReport = byID("download-report");
 let currentSBOM;
+let currentReport;
+
+function setDownloads(report, sbom) {
+  currentReport = report;
+  currentSBOM = sbom;
+  downloadReport.hidden = report === undefined;
+  download.hidden = sbom === undefined;
+}
 const kind = byID("scan-kind");
 const target = byID("target");
 const configurations = {
@@ -198,10 +208,6 @@ if (location.hostname === "127.0.0.1") {
 }
 kind.addEventListener("change", configureScan);
 
-fileInput.addEventListener("change", () => {
-  currentSBOM = undefined;
-  download.hidden = true;
-});
 scanForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   ++selection;
@@ -214,8 +220,7 @@ scanForm.addEventListener("submit", async (event) => {
   kind.disabled = true;
   target.disabled = true;
   fileInput.disabled = true;
-  currentSBOM = undefined;
-  download.hidden = true;
+  setDownloads();
   byID("report").hidden = true;
   byID("empty").hidden = true;
   byID("status").textContent = "Scanning the selected target…";
@@ -230,8 +235,7 @@ scanForm.addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error(await response.text());
     const {report, sbom} = await response.json();
     openReport(report);
-    currentSBOM = sbom;
-    download.hidden = false;
+    setDownloads(report, sbom);
     byID("status").textContent = "Scan complete · " + request.target;
   } catch (error) {
     byID("empty").hidden = false;
@@ -243,12 +247,15 @@ scanForm.addEventListener("submit", async (event) => {
     fileInput.disabled = false;
   }
 });
-download.addEventListener("click", () => {
-  if (!currentSBOM) return;
-  const url = URL.createObjectURL(new Blob([JSON.stringify(currentSBOM, null, 2)], {type: "application/json"}));
+function downloadJSON(result, filename) {
+  if (!result) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(result, null, 2)], {type: "application/json"}));
   const link = document.createElement("a");
   link.href = url;
-  link.download = "sentra-sbom.cdx.json";
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
+}
+
+downloadReport.addEventListener("click", () => downloadJSON(currentReport, "sentra-report.json"));
+download.addEventListener("click", () => downloadJSON(currentSBOM, "sentra-sbom.cdx.json"));
