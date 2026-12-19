@@ -52,3 +52,25 @@ func TestCloudFormationVersioningControl(t *testing.T) {
 		}
 	}
 }
+
+func TestCloudFormationS3PublicAccessBlockLiteralTypes(t *testing.T) {
+	var result Result
+	template := []byte(`{"Resources":{"Bucket":{"Type":"AWS::S3::Bucket","Properties":{
+		"VersioningConfiguration":{"Status":"Enabled"},
+		"PublicAccessBlockConfiguration":{"BlockPublicAcls":"true","BlockPublicPolicy":{"Ref":"Enabled"},"IgnorePublicAcls":true,"RestrictPublicBuckets":1}
+	}}}}`)
+	if err := analyzeIaC("bucket.json", template, &result); err != nil {
+		t.Fatal(err)
+	}
+	MapIaCControls(&result)
+	if len(result.Misconfigurations) != 2 {
+		t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
+	}
+	for i, flag := range []string{"BlockPublicAcls", "RestrictPublicBuckets"} {
+		finding := result.Misconfigurations[i]
+		if finding.Control == nil || finding.Control.Control != "CT.S3.PR.1" ||
+			finding.Pointer != "/Resources/Bucket/Properties/PublicAccessBlockConfiguration/"+flag {
+			t.Fatalf("unexpected finding: %+v", finding)
+		}
+	}
+}

@@ -257,8 +257,20 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 					!defaultOrString(properties["Origin"], "AWS_KMS")) {
 				continue
 			}
+			rawValue := properties[rule.property]
 			var value *bool
-			if json.Unmarshal(properties[rule.property], &value) != nil || value == nil || *value != rule.unsafe {
+			unsafe := json.Unmarshal(rawValue, &value) == nil && value != nil && *value == rule.unsafe
+			message := rule.message
+			if rule.id == "s3-public-access-block" {
+				// CloudFormation intrinsics are objects. Literal values must be boolean true.
+				literal := bytes.TrimSpace(rawValue)
+				if len(literal) > 0 && literal[0] != '{' && !bytes.Equal(literal, []byte("true")) &&
+					!bytes.Equal(literal, []byte("false")) {
+					unsafe = true
+					message = "S3 public access block flags must be set to boolean true."
+				}
+			}
+			if !unsafe {
 				continue
 			}
 			if recordCount(*result) >= maxResultRecords {
@@ -266,7 +278,7 @@ func analyzeCloudFormation(filename string, raw []byte, document int, result *Re
 			}
 			result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
 				Rule: "cloudformation-" + rule.id, Path: filename, Pointer: pointer + rule.property,
-				Document: document, Severity: "high", Message: rule.message,
+				Document: document, Severity: "high", Message: message,
 			})
 		}
 	}
