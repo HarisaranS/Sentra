@@ -176,6 +176,7 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 	}
 	pending := []entry{{plan.Planned.Root, "/planned_values/root_module"}}
 	listeners := terraformRedirectIndex{}
+	s3 := terraformS3Index{}
 	for modules := []*terraformModule{plan.Planned.Root}; len(modules) > 0; {
 		module := modules[len(modules)-1]
 		modules = modules[:len(modules)-1]
@@ -202,6 +203,9 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 				continue
 			}
 			pointer := fmt.Sprintf("%s/resources/%d/values", current.pointer, index)
+			if err := s3.add(resource.Type, filename, pointer, "", resource.Values["bucket"], false); err != nil {
+				return err
+			}
 			if err := checkTerraformProperties(filename, resource.Type, pointer, resource.Values, result, false); err != nil {
 				return err
 			}
@@ -233,7 +237,7 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 			pending = append(pending, entry{&current.module.Children[index], fmt.Sprintf("%s/child_modules/%d", current.pointer, index)})
 		}
 	}
-	return nil
+	return s3.finish(result)
 }
 
 func terraformPointerToken(value string) string {

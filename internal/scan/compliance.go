@@ -125,7 +125,7 @@ func IaCControl(rule string) *ControlReference {
 		return &ControlReference{"AWS Control Tower", "CT.EC2.PR.8", "https://docs.aws.amazon.com/controltower/latest/controlreference/ec2-rules.html"}
 	case "cloudformation-s3-versioning-suspended", "cloudformation-s3-versioning-missing", "cloudformation-s3-versioning-invalid", "terraform-s3-versioning-disabled":
 		return &ControlReference{"AWS Control Tower", "CT.S3.PR.11", "https://docs.aws.amazon.com/controltower/latest/controlreference/s3-rules.html"}
-	case "terraform-s3-public-access-block", "cloudformation-s3-public-access-block":
+	case "terraform-s3-public-access-block-missing", "terraform-s3-public-access-block", "cloudformation-s3-public-access-block":
 		return &ControlReference{"AWS Control Tower", "CT.S3.PR.1", "https://docs.aws.amazon.com/controltower/latest/controlreference/s3-rules.html"}
 	case "terraform-efs-unencrypted", "cloudformation-efs-unencrypted":
 		return &ControlReference{"AWS Control Tower", "CT.ELASTICFILESYSTEM.PR.1", "https://docs.aws.amazon.com/controltower/latest/controlreference/efs-rules.html"}

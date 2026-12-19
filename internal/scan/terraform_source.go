@@ -38,6 +38,10 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 	if err := listeners.collectTerraform(filename, raw, resources.Blocks); err != nil {
 		return err
 	}
+	s3 := result.terraformS3
+	if s3 == nil {
+		s3 = &terraformS3Index{}
+	}
 	for _, block := range resources.Blocks {
 		if block.Type != "resource" {
 			continue
@@ -60,6 +64,9 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		}
 		if kind == "aws_instance" {
 			schema.Blocks = []hcl.BlockHeaderSchema{{Type: "metadata_options"}}
+		}
+		if kind == "aws_s3_bucket" || kind == "aws_s3_bucket_public_access_block" {
+			schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: "bucket"})
 		}
 		switch kind {
 		case "aws_s3_bucket":
@@ -86,6 +93,9 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		pointer := "/resource/" + terraformPointerToken(kind) + "/" + terraformPointerToken(name)
+		if err := s3.add(kind, filename, pointer, name, terraformAttributeRaw(raw, content.Attributes["bucket"]), true); err != nil {
+			return err
+		}
 		var actions []elbListenerAction
 		var dynamicAction bool
 		classicIndex := 0
@@ -196,6 +206,11 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 			}
 		}
 		if err := checkTerraformProperties(filename, kind, pointer, properties, result, true); err != nil {
+			return err
+		}
+	}
+	if result.terraformS3 == nil {
+		if err := s3.finish(result); err != nil {
 			return err
 		}
 	}

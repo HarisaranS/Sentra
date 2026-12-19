@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -968,6 +969,9 @@ resource "aws_s3_bucket" "managed_separately" {}
 				t.Fatal(err)
 			}
 			MapIaCControls(&result)
+			result.Misconfigurations = slices.DeleteFunc(result.Misconfigurations, func(finding Misconfiguration) bool {
+				return finding.Rule == "terraform-s3-public-access-block-missing"
+			})
 			if len(result.Misconfigurations) != 2 {
 				t.Fatalf("unexpected findings: %+v", result.Misconfigurations)
 			}
@@ -1038,5 +1042,45 @@ func TestTerraformS3PublicAccessBlockDefaults(t *testing.T) {
 				t.Fatalf("missing S3 findings: %v", want)
 			}
 		})
+	}
+}
+
+func TestTerraformMissingBucketPublicAccessBlock(t *testing.T) {
+	root := t.TempDir()
+	for name, source := range map[string]string{
+		"buckets.tf": `resource "aws_s3_bucket" "protected" {}
+resource "aws_s3_bucket" "missing" {}`,
+		"blocks.tf": `resource "aws_s3_bucket_public_access_block" "example" {
+  bucket = aws_s3_bucket.protected.id
+  block_public_acls = true
+  block_public_policy = true
+  ignore_public_acls = true
+  restrict_public_buckets = true
+}`,
+		"plan.json": `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"mode":"managed","type":"aws_s3_bucket","values":{"bucket":"protected"}},
+			{"mode":"managed","type":"aws_s3_bucket","values":{"bucket":"missing"}},
+			{"mode":"managed","type":"aws_s3_bucket_public_access_block","values":{"bucket":"protected"}}
+		]}}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result, err := Infrastructure(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	MapIaCControls(&result)
+	want := map[string]string{"buckets.tf": "/resource/aws_s3_bucket/missing", "plan.json": "/planned_values/root_module/resources/1/values"}
+	for _, finding := range result.Misconfigurations {
+		if finding.Rule != "terraform-s3-public-access-block-missing" || finding.Control == nil ||
+			finding.Control.Control != "CT.S3.PR.1" || finding.Pointer != want[finding.Path] {
+			t.Fatalf("unexpected finding: %+v", finding)
+		}
+		delete(want, finding.Path)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing findings: %v", want)
 	}
 }
