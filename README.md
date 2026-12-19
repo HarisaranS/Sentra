@@ -19,8 +19,11 @@ Open [Sentra Dashboard](http://127.0.0.1:8765). Choose a target, run the scan, t
 | Public GitHub repository | `https://github.com/HarisaranS/Browser_based_Parser` |
 | Local Docker image | `frikky/shuffle:app_sdk` if the image is already in Docker |
 | Pull and scan Docker image | `frikky/shuffle:app_sdk` to download it first |
+| Live Kubernetes workloads | A context from `kubectl config get-contexts -o name` and an optional namespace |
 
 Local file scans use absolute paths on the machine running Sentra. Git scans require Git. Direct image scans require access to Docker. The default advisory sync covers npm and Go. See the [feed guide](USAGE.md#sync-and-match-advisories) for other ecosystems. Run `./sentra dashboard` for scans without advisory matching.
+
+Live Kubernetes scans use the kubeconfig and read permissions of the dashboard process. Choose a namespace, leave it blank to use the context default, or select **All namespaces**. Sentra lists workloads without changing them.
 
 ## CLI and deployment
 
@@ -31,5 +34,5 @@ Local file scans use absolute paths on the machine running Sentra. Git scans req
 ```
 
 - [Scan commands, policy, and SBOMs](USAGE.md#feature-and-command-guide)
-- [Helm](USAGE.md#deploy-the-control-plane-with-helm), [systemd](USAGE.md#install-and-verify-systemd-services), and [runtime monitoring](USAGE.md#observe-a-process-and-correlate-go-findings)
+- [Helm](USAGE.md#deploy-the-control-plane-with-helm), [systemd](USAGE.md#install-and-verify-systemd-services), and [runtime monitoring with the privileged Linux eBPF smoke test](USAGE.md#observe-a-process-and-correlate-go-findings)
 - [CI integrations](USAGE.md#run-sentra-in-ci), [SDKs](USAGE.md#use-a-project-api-sdk), and [VS Code](sdk/vscode/README.md)
