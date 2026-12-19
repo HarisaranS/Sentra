@@ -676,6 +676,8 @@ curl --fail --cacert ca.pem --cert scanner.pem --key scanner.key \
   --resolve sentra.example.net:8443:127.0.0.1 https://sentra.example.net:8443/auth/options
 ```
 
+The base chart was exercised on a disposable kind cluster with PostgreSQL 16. The test checked client certificate and bearer token enforcement, uploaded a report, restarted the Sentra deployment, and retrieved the stored report. The test used a local image loaded by digest and temporary credentials.
+
 ### Install and verify systemd services
 
 Build the binary and install it at the path used by the unit files. Create the dedicated service users and provision the configuration for each service you intend to run. The configuration and credentials should be readable by the corresponding service user.

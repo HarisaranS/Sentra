@@ -296,6 +296,13 @@ func readConfig(filename string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !opened.Mode().IsRegular() || opened.Size() > limit || !os.SameFile(info, opened) {
+		return nil, errors.New("ingestion config changed during open or exceeds 1 MiB")
+	}
 	raw, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err == nil && len(raw) > limit {
 		err = errors.New("ingestion config exceeds 1 MiB")
