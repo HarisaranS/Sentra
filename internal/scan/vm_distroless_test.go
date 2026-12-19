@@ -238,6 +238,7 @@ packages:
     resolution: {integrity: sha512-test}
 `, "pnpm-example", "1.2.3", "npm"},
 		"gradle/dependency-locks/runtime.lockfile": {"org.example:legacy:1.2.3\n", "org.example:legacy", "1.2.3", "maven"},
+		"vendor/composer/installed.json":           {`{"packages":[{"name":"example/installed","version":"v1.4.0"}]}`, "example/installed", "1.4.0", "packagist"},
 	}
 	for filename, fixture := range fixtures {
 		filename := filepath.Join(root, project, filename)

@@ -100,7 +100,7 @@ func isVMAdditionalLockfile(name string) bool {
 }
 
 func isVMInventoryMarker(name string) bool {
-	return name == pnpmWorkspaceMarker || name == "package.json" || name == "modules.txt" || isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || strings.EqualFold(name, nugetConfigName) ||
+	return name == pnpmWorkspaceMarker || name == "package.json" || name == "modules.txt" || name == "installed.json" || isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || strings.EqualFold(name, nugetConfigName) ||
 		vmStoreComponent.MatchString(name) && strings.HasSuffix(name, ".lockfile")
 }
 
@@ -132,7 +132,7 @@ func discoverVMApplicationFiles(ctx context.Context, list func(string) ([]string
 				continue
 			}
 			filename := path.Join(dir.name, name)
-			if isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || isGoVendor(filename) || isLegacyGradleLockfile(filename) {
+			if isVMNPMLockMarker(name) || isVMAdditionalLockfile(name) || isGoVendor(filename) || isLegacyGradleLockfile(filename) || isComposerInventory(filename) {
 				discovered.lockfiles = append(discovered.lockfiles, filename)
 			}
 			if name == "package.json" {
