@@ -222,6 +222,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 		"packages.config":         {`<packages><package id="Example.Dependency" version="1.2.3" /></packages>`, "example.dependency", "1.2.3", "nuget"},
 		"packages.lock.json":      {`{"version":1,"dependencies":{"net8.0":{"Example.Modern":{"type":"Direct","resolved":"2.0.0"},"Local":{"type":"Project"}}}}`, "example.modern", "2.0.0", "nuget"},
 		"obj/project.assets.json": {`{"version":3,"libraries":{"Example.Restored/3.0.0":{"type":"package"},"Local/1.0.0":{"type":"project"}}}`, "example.restored", "3.0.0", "nuget"},
+		"publish/app.deps.json":   {`{"runtimeTarget":{"name":"net9/linux-x64"},"targets":{"net9/linux-x64":{"Example.Runtime/4.0.0":{}},"net9/win-x64":{"Other/1.0.0":{}}},"libraries":{"Example.Runtime/4.0.0":{"type":"package"},"Other/1.0.0":{"type":"package"}}}`, "example.runtime", "4.0.0", "nuget"},
 	}
 	for filename, fixture := range fixtures {
 		filename := filepath.Join(root, project, filename)

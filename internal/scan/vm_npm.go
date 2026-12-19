@@ -95,7 +95,7 @@ func isVMAdditionalLockfile(name string) bool {
 	case "pubspec.lock", "packages.config", "packages.lock.json", "project.assets.json", "Cargo.lock", "composer.lock", "Gemfile.lock", "gradle.lockfile", "buildscript-gradle.lockfile", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.txt":
 		return true
 	default:
-		return vmStoreComponent.MatchString(name) && isPylockName(name)
+		return vmStoreComponent.MatchString(name) && (isPylockName(name) || strings.HasSuffix(name, ".deps.json"))
 	}
 }
 
