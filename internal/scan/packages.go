@@ -37,7 +37,7 @@ func osInventoryLimit(name string) int64 {
 	if rpmMetadataPath(name) {
 		return maxRPMDatabaseBytes
 	}
-	if name == dpkgStatus || name == apkInstalled || name == opkgStatus || isNPMLock(name) || isGoVendor(name) || isVMAdditionalLockfile(path.Base(name)) {
+	if name == dpkgStatus || name == apkInstalled || name == opkgStatus || isNPMLock(name) || isGoVendor(name) || isVMAdditionalLockfile(path.Base(name)) || isLegacyGradleLockfile(name) {
 		return maxLockBytes
 	}
 	return maxSourceBytes

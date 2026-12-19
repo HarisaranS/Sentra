@@ -293,7 +293,7 @@ func vmInventory(ctx context.Context, data map[string][]byte) (Result, error) {
 			result.Packages = append(result.Packages, packages...)
 			npmGraph.observeArtifact(name, data[name], false)
 		}
-		if isGoVendor(name) || isVMAdditionalLockfile(path.Base(name)) {
+		if isGoVendor(name) || isVMAdditionalLockfile(path.Base(name)) || isLegacyGradleLockfile(name) {
 			parse := additionalPackages
 			if isGoVendor(name) {
 				parse = func(source string, raw []byte) ([]Package, error) { return goVendor(raw, source) }
