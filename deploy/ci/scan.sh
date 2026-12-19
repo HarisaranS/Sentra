@@ -8,7 +8,7 @@ report=${SENTRA_REPORT:-sentra-report.json}
 gate=${SENTRA_BLOCK_FINDINGS:-true}
 
 case "$mode" in
-    fs|repo|staged|changes|rootfs|iac|kubernetes|image|archive|rpm|vm|mobile|sbom) ;;
+    fs|repo|staged|changes|rootfs|iac|kubernetes|image|archive|rpm|vm|mobile|binary|sbom) ;;
     *) printf '%s\n' "Invalid Sentra CI scan mode." >&2; exit 2 ;;
 esac
 case "$gate" in

@@ -49,6 +49,8 @@ A pass confirms the tracer captured file-backed executable mappings from the tes
 ./deploy/ci/check-release.sh
 ```
 
+The release check runs Go tests, vet, a build, and CLI and CI smoke tests.
+
 - [Scan commands, policy, and SBOMs](USAGE.md#feature-and-command-guide)
 - [Helm](USAGE.md#deploy-the-control-plane-with-helm), [systemd](USAGE.md#install-and-verify-systemd-services), and [runtime monitoring with the privileged Linux eBPF smoke test](USAGE.md#observe-a-process-and-correlate-go-findings)
 - [CI integrations](USAGE.md#run-sentra-in-ci), [SDKs](USAGE.md#use-a-project-api-sdk), and [VS Code](sdk/vscode/README.md)

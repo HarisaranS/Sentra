@@ -27,7 +27,7 @@ go test ./...
 
 For a source snapshot with incomplete Git metadata, add `-buildvcs=false`.
 
-Run `deploy/ci/check-release.sh` to run tests and vet, build the release binary, and smoke-test a local scan.
+Run `deploy/ci/check-release.sh` to run tests and vet, build the release binary, and smoke-test local scanning, CI binary scanning, and report retention on a CI findings gate.
 
 ## Run your first scan
 
