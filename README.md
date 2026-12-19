@@ -644,18 +644,57 @@ Build a Sentra image with [the Containerfile](deploy/helm/Containerfile) using a
 The Secret must contain `tls.crt`, `tls.key`, `client-ca.pem`, `tokens.json`, and `postgres.dsn`. Add the selected identity and signing configuration files and any referenced keys to the same Secret. Traffic reaches Sentra over mTLS. Use TCP passthrough if you place a load balancer in front of it.
 
 ```sh
+# Files in ./sentra-secrets must use the names above.
+kubectl create namespace sentra --dry-run=client -o yaml | kubectl apply -f -
+kubectl --namespace sentra create secret generic sentra-credentials \
+  --from-file=./sentra-secrets
+
 helm lint deploy/helm/sentra --strict \
   --set image.repository=registry.example.net/sentra \
   --set-string image.digest="$SENTRA_IMAGE_DIGEST" \
   --set credentialsSecret=sentra-credentials
 
-helm upgrade --install sentra deploy/helm/sentra --namespace sentra \
+helm upgrade --install sentra deploy/helm/sentra --namespace sentra --wait --timeout 5m \
   --set image.repository=registry.example.net/sentra \
   --set-string image.digest="$SENTRA_IMAGE_DIGEST" \
   --set credentialsSecret=sentra-credentials
 ```
 
 Set `identity.oidc=true` or `identity.saml=true` for the respective configuration. The chart runs the control plane without a Kubernetes API token and with a read-only root filesystem. Runtime agents remain separately installed on their Linux hosts.
+
+Check the rollout and forward the service locally. The probe uses a client certificate and a server name covered by the server certificate.
+
+```sh
+kubectl --namespace sentra rollout status deployment/sentra-sentra --timeout=5m
+kubectl --namespace sentra port-forward service/sentra-sentra 8443:8443
+```
+
+In a second terminal, substitute the certificate's DNS name for `sentra.example.net`.
+
+```sh
+curl --fail --cacert ca.pem --cert scanner.pem --key scanner.key \
+  --resolve sentra.example.net:8443:127.0.0.1 https://sentra.example.net:8443/auth/options
+```
+
+### Install and verify systemd services
+
+Build the binary and install it at the path used by the unit files. Create the dedicated service users and provision the configuration for each service you intend to run. The configuration and credentials should be readable by the corresponding service user.
+
+```sh
+CGO_ENABLED=0 go build -trimpath -o sentra ./cmd/sentra
+sudo install -m 0755 sentra /usr/local/bin/sentra
+getent passwd sentra-reminders >/dev/null || \
+  sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin sentra-reminders
+sudo install -m 0644 deploy/systemd/sentra-waiver-reminders.service \
+  deploy/systemd/sentra-waiver-reminders.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start sentra-waiver-reminders.service
+sudo journalctl -u sentra-waiver-reminders.service -n 30 --no-pager
+sudo systemctl enable --now sentra-waiver-reminders.timer
+systemctl list-timers 'sentra-*'
+```
+
+The example uses the waiver reminder configuration documented under [webhook subscriptions](#subscribe-to-webhook-events-and-schedule-reminders). Use the corresponding service and timer names for audit delivery or advisory refresh. The managed agent uses `sentra-agent.service` directly. Its shipped unit runs without BPF capabilities. Run the [live eBPF test](#enroll-and-manage-an-agent-remotely) on a Linux host with the privileges required by its bpftrace installation.
 
 ## Organize assets into projects
 
