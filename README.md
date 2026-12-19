@@ -27,3 +27,12 @@ Replace `./project` with the directory you want to scan.
 - [Helm deployment](USAGE.md#deploy-the-control-plane-with-helm) and [systemd services](USAGE.md#install-and-verify-systemd-services)
 - [Runtime and eBPF](USAGE.md#observe-a-process-and-correlate-go-findings)
 - [CI integrations](USAGE.md#run-sentra-in-ci), [SDKs](USAGE.md#use-a-project-api-sdk), and [VS Code](sdk/vscode/README.md)
+
+## Scan from your browser
+
+```sh
+./sentra sync-db --output /tmp/sentra-advisories.json
+./sentra dashboard --db /tmp/sentra-advisories.json
+```
+
+Open [Sentra Dashboard](http://127.0.0.1:8765), choose a scan type, run it, and download its CycloneDX SBOM. Use a public GitHub URL, an absolute local path, or a Kubernetes context, depending on the scan type. Omit `--db` for inventory, secret, and configuration checks without advisory matching. You can also open a local JSON report or SBOM.

@@ -20,6 +20,7 @@ import (
 	"sentra/internal/report"
 	"sentra/internal/runtimeobs"
 	"sentra/internal/scan"
+	"sentra/web"
 )
 
 func main() {
@@ -29,8 +30,29 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runWithReport(ctx, args, stdout, stderr, report.Write)
+}
+
+func runWithReport(ctx context.Context, args []string, stdout, stderr io.Writer, writeReport func(io.Writer, string, scan.Result) error) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(stdout, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|webhook-publish|webhook-dispatch|plugin-market|serve> [options] TARGET")
+		fmt.Fprintln(stdout, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|webhook-publish|webhook-dispatch|plugin-market|serve|dashboard> [options] TARGET")
+		return 0
+	}
+	if len(args) > 0 && args[0] == "dashboard" {
+		flags := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+		flags.SetOutput(stderr)
+		db := flags.String("db", "", "local advisory database for repository scans")
+		if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
+			return 0
+		} else if err != nil || flags.NArg() != 0 {
+			return 2
+		}
+		if err := web.Serve(ctx, *db, stdout, func(ctx context.Context, args []string, out, diagnostic io.Writer) int {
+			return runWithReport(ctx, args, out, diagnostic, web.WriteScanReport)
+		}); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 		return 0
 	}
 	if len(args) > 0 && (args[0] == "attest" || args[0] == "verify-attestation") {
@@ -103,7 +125,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runServer(ctx, args[1:], stderr)
 	}
 	if len(args) == 0 || (args[0] != "fs" && args[0] != "repo" && args[0] != "iac" && args[0] != "kubernetes" && args[0] != "rootfs" && args[0] != "image" && args[0] != "archive" && args[0] != "rpm" && args[0] != "vm" && args[0] != "mobile" && args[0] != "sbom" && args[0] != "staged" && args[0] != "binary" && args[0] != "changes") {
-		fmt.Fprintln(stderr, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|webhook-publish|webhook-dispatch|plugin-market|serve> [options] TARGET")
+		fmt.Fprintln(stderr, "Usage: sentra <fs|repo|iac|kubernetes|rootfs|image|archive|rpm|vm|mobile|sbom|sbom-diff|staged|changes|import-osv|attest|verify-attestation|verify-release|verify-image|install-release|sync-db|binary|runtime|agent|runtime-fleet|library-inventory|runtime-correlate|reachability|remediation-plan|remediation-npm|remediation-apply|github-publish|ticket-publish|webhook-publish|webhook-dispatch|plugin-market|serve|dashboard> [options] TARGET")
 		return 2
 	}
 	flags := flag.NewFlagSet("sentra "+args[0], flag.ContinueOnError)
@@ -397,7 +419,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if *format == "template" {
 		err = renderTemplate(stdout, *templateFile, result)
 	} else {
-		err = report.Write(stdout, *format, result)
+		err = writeReport(stdout, *format, result)
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sentra: %q\n", err.Error())

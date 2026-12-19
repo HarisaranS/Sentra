@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Sentra | Scan Dashboard</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script defer src="viewer.js"></script>
+</head>
+<body>
+  <header><div class="brand"><span aria-hidden="true"></span> Sentra</div><div class="mode">Local scan dashboard</div></header>
+  <main>
+    <section class="intro">
+      <div><h1>Scan results</h1><p>Scan source, artifacts, and workloads, or open an existing report.</p></div>
+      <label class="picker">Open report <input id="file" type="file" accept=".json,application/json"></label>
+    </section>
+    <form id="repo-scan" class="panel scan-form" hidden>
+      <div class="scan-fields">
+        <label for="scan-kind">Scan type
+          <select id="scan-kind">
+            <optgroup label="Source and Git">
+              <option value="github">Public GitHub repository</option>
+              <option value="fs">Local project folder</option>
+              <option value="repo">Local Git repository</option>
+              <option value="staged">Staged Git changes</option>
+              <option value="changes">Between Git revisions</option>
+            </optgroup>
+            <optgroup label="Artifacts">
+              <option value="image">Docker or OCI image</option>
+              <option value="rootfs">Linux root filesystem</option>
+              <option value="vm">VM disk image</option>
+              <option value="archive">Package archive</option>
+              <option value="rpm">RPM package</option>
+              <option value="mobile">Mobile app package</option>
+              <option value="binary">Go executable</option>
+            </optgroup>
+            <optgroup label="Infrastructure and inventory">
+              <option value="iac">Infrastructure as code</option>
+              <option value="kubernetes">Kubernetes manifest or export</option>
+              <option value="kubernetes-live">Live Kubernetes workloads</option>
+              <option value="sbom">Existing SBOM</option>
+            </optgroup>
+          </select>
+        </label>
+        <label for="target"><span id="target-label">Public GitHub repository URL</span>
+          <input id="target" type="url" required maxlength="4096" aria-describedby="target-help">
+        </label>
+      </div>
+      <p id="target-help"></p>
+      <div id="scan-options" class="scan-fields"></div>
+      <button class="scan-button" id="run-scan" type="submit">Run scan</button>
+    </form>
+    <p id="status" role="status">Files are read in this browser and never uploaded.</p>
+    <section id="empty" class="panel empty">
+      <h2>No scan results yet</h2>
+      <p>Choose a scan target above, or open a Sentra report or SBOM from disk.</p>
+    </section>
+    <section id="report" hidden aria-label="Report results">
+      <dl id="metrics"></dl>
+      <div class="panel records">
+        <div class="toolbar">
+          <button id="download" type="button" hidden>Download CycloneDX SBOM</button>
+          <label>View <select id="section"></select></label>
+          <label>Filter <input id="search" type="search" placeholder="Package, version, or advisory"></label>
+        </div>
+        <div id="results"></div>
+        <div class="pager"><button id="prev" type="button">Previous</button><span id="page" aria-live="polite"></span><button id="next" type="button">Next</button></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
