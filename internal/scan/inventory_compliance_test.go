@@ -1001,3 +1001,42 @@ func TestPythonLockfileNamesInFilesystemScan(t *testing.T) {
 		t.Fatalf("unexpected Python inventory: %+v", result.Packages)
 	}
 }
+
+func TestTerraformS3PublicAccessBlockDefaults(t *testing.T) {
+	fixtures := map[string]string{
+		"main.tf": `resource "aws_s3_bucket_public_access_block" "example" {
+  block_public_acls = false
+  ignore_public_acls = var.enabled
+  restrict_public_buckets = true
+}`,
+		"main.tf.json": `{"resource":{"aws_s3_bucket_public_access_block":{"example":{
+			"block_public_acls":false,"ignore_public_acls":"${var.enabled}","restrict_public_buckets":true
+		}}}}`,
+		"plan.json": `{"format_version":"1.2","planned_values":{"root_module":{"resources":[
+			{"mode":"managed","type":"aws_s3_bucket_public_access_block","values":{"block_public_acls":false,"ignore_public_acls":null,"restrict_public_buckets":true}}
+		]}}}`,
+	}
+	for name, source := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			var result Result
+			if err := analyzeIaC(name, []byte(source), &result); err != nil {
+				t.Fatal(err)
+			}
+			MapIaCControls(&result)
+			want := map[string]bool{"block_public_acls": true}
+			if name != "plan.json" {
+				want["block_public_policy"] = true
+			}
+			for _, finding := range result.Misconfigurations {
+				flag := filepath.Base(finding.Pointer)
+				if finding.Control == nil || finding.Control.Control != "CT.S3.PR.1" || !want[flag] {
+					t.Fatalf("unexpected finding: %+v", finding)
+				}
+				delete(want, flag)
+			}
+			if len(want) != 0 {
+				t.Fatalf("missing S3 findings: %v", want)
+			}
+		})
+	}
+}

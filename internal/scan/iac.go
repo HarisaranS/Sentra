@@ -202,7 +202,7 @@ func analyzeTerraformJSON(filename string, raw []byte, result *Result) error {
 				continue
 			}
 			pointer := fmt.Sprintf("%s/resources/%d/values", current.pointer, index)
-			if err := checkTerraformProperties(filename, resource.Type, pointer, resource.Values, result); err != nil {
+			if err := checkTerraformProperties(filename, resource.Type, pointer, resource.Values, result, false); err != nil {
 				return err
 			}
 			if resource.Type == "aws_lb_listener_rule" || resource.Type == "aws_alb_listener_rule" {
@@ -257,7 +257,7 @@ var terraformContextFields = map[string][]string{
 	"aws_kms_key":                     {"customer_master_key_spec", "custom_key_store_id"},
 }
 
-func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result) error {
+func checkTerraformProperties(filename, kind, pointer string, properties map[string]json.RawMessage, result *Result, source bool) error {
 	switch kind {
 	case "aws_s3_bucket_versioning":
 		const block, field = "versioning_configuration", "status"
@@ -332,15 +332,22 @@ func checkTerraformProperties(filename, kind, pointer string, properties map[str
 				!defaultOrString(properties["custom_key_store_id"], "")) {
 			continue
 		}
-		var value *bool
-		if json.Unmarshal(properties[rule.property], &value) != nil || value == nil || *value != rule.unsafe {
-			continue
+		raw := properties[rule.property]
+		message := rule.message
+		if source && rule.id == "s3-public-access-block" &&
+			(len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
+			message = "The S3 public access block setting defaults to false when omitted."
+		} else {
+			var value *bool
+			if json.Unmarshal(raw, &value) != nil || value == nil || *value != rule.unsafe {
+				continue
+			}
 		}
 		if recordCount(*result) >= maxResultRecords {
 			return errors.New("Terraform findings exceed the record limit")
 		}
 		result.Misconfigurations = append(result.Misconfigurations, Misconfiguration{
-			Rule: "terraform-" + rule.id, Path: filename, Pointer: pointer + "/" + rule.property, Severity: "high", Message: rule.message,
+			Rule: "terraform-" + rule.id, Path: filename, Pointer: pointer + "/" + rule.property, Severity: "high", Message: message,
 		})
 	}
 	if kind == "aws_iam_account_password_policy" {

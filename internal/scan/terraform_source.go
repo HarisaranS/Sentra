@@ -81,7 +81,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 		for name, attribute := range content.Attributes {
 			span := attribute.Expr.Range()
 			value := bytes.TrimSpace(raw[span.Start.Byte:span.End.Byte])
-			if bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false")) || slices.Contains(contextFields, name) {
+			if bytes.Equal(value, []byte("true")) || bytes.Equal(value, []byte("false")) || slices.Contains(contextFields, name) || kind == "aws_s3_bucket_public_access_block" {
 				properties[name] = value
 			}
 		}
@@ -195,7 +195,7 @@ func analyzeTerraformSource(filename string, raw []byte, result *Result) error {
 				}
 			}
 		}
-		if err := checkTerraformProperties(filename, kind, pointer, properties, result); err != nil {
+		if err := checkTerraformProperties(filename, kind, pointer, properties, result, true); err != nil {
 			return err
 		}
 	}
