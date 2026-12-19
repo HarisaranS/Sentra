@@ -2,6 +2,20 @@
 
 Sentra is a Go supply-chain scanner with an offline CLI, runtime agents, and a self-hosted control plane. The scanner, agent, and control plane build as one executable.
 
+## Feature and command guide
+
+| Task | Commands | Instructions |
+| --- | --- | --- |
+| Scan source and Git changes | `fs`, `repo`, `staged`, `changes` | [Scan local artifacts](#scan-local-artifacts) |
+| Scan deployed artifacts and infrastructure | `rootfs`, `image`, `archive`, `rpm`, `vm`, `mobile`, `binary`, `iac`, `kubernetes` | [Artifact scans](#scan-local-artifacts), [Kubernetes](#scan-kubernetes-workloads) |
+| Manage advisories and SBOMs | `sync-db`, `import-osv`, `sbom`, `sbom-diff` | [Advisory matching](#sync-and-match-advisories), [SBOM export](#export-an-sbom-with-its-dependency-graph) |
+| Apply policies and exceptions | Scan flags for Rego, OpenVEX, waivers, ignores, custom rules, and plugins | [Rego](#gate-scans-with-rego), [OpenVEX](#import-an-openvex-assessment), [Waivers](#apply-local-finding-waivers), [Ignore rules](#exclude-findings-with-a-local-ignore-file), [Secret rules](#use-custom-secret-rules), [Plugins](#run-a-signed-webassembly-policy-plugin) |
+| Sign and verify artifacts | `attest`, `verify-attestation`, `verify-release`, `install-release`, `verify-image` | [Reports](#sign-and-verify-reports), [Releases and images](#verify-and-install-signed-releases) |
+| Observe runtime and assess reachability | `runtime`, `runtime-fleet`, `library-inventory`, `runtime-correlate`, `reachability`, `agent` | [Runtime evidence](#observe-a-process-and-correlate-go-findings), [Continuous agents](#run-a-continuous-agent) |
+| Remediate and notify | `remediation-plan`, `remediation-npm`, `remediation-apply`, `github-publish`, `ticket-publish`, `webhook-publish`, `webhook-dispatch` | [Remediation](#prepare-and-apply-remediation), [Webhooks](#deliver-waiver-re-review-reminders) |
+| Operate the control plane and marketplace | `serve`, `plugin-market` | [Console](#operate-the-web-console), [Helm deployment](#deploy-the-control-plane-with-helm), [Marketplace](#operate-a-managed-marketplace) |
+| Integrate Sentra | Go, Python, and TypeScript SDKs, GitHub Actions, GitLab CI, and VS Code | [SDKs](#use-a-project-api-sdk), [CI](#run-sentra-in-ci), [VS Code](#scan-from-vs-code) |
+
 ## Build
 
 Use Go 1.26.12 or later. The staged scanner also needs Git.
@@ -12,6 +26,19 @@ go test ./...
 ```
 
 For a source snapshot with incomplete Git metadata, add `-buildvcs=false`.
+
+Run `deploy/ci/check-release.sh` to run tests and vet, build the release binary, and smoke-test a local scan.
+
+## Run your first scan
+
+After building the binary from the repository root, scan a local project and save the inventory as JSON. Replace `./project` with your project directory.
+
+```sh
+./sentra --help
+./sentra fs --format json ./project > /tmp/sentra-report.json
+```
+
+Add `--db /path/to/advisories.json` to match inventory against a local advisory snapshot. The [advisory instructions](#sync-and-match-advisories) explain how to create one. With a findings gate enabled, exit code 1 means the gate failed and the report is still available. Exit code 2 means the scan or configuration failed.
 
 ## Scan local artifacts
 
@@ -31,7 +58,7 @@ For a source snapshot with incomplete Git metadata, add `-buildvcs=false`.
 - `binary` reads build information from a local Go executable. It inventories versioned dependencies and the Go standard library without running the executable. Local replacements and unversioned modules are excluded.
 - `sbom` reads CycloneDX 1.4–1.7 JSON or XML and SPDX 2.2/2.3 JSON or tag-value for offline vulnerability matching. SBOM input may be compressed with gzip or Zstandard. Sentra accepts supported versioned package URLs and Sentra ecosystem properties in CycloneDX. Reports count skipped unsupported or unversioned components.
 
-Credential checks cover private-key headers, GitHub token formats, and AWS access key IDs. Findings carry locations and rules. Kubernetes JSON and multi-document YAML checks cover Pods, selected workloads, and Lists. They flag shared host namespaces, hostPath volumes, privileged mode, explicit privilege escalation, and explicit UID 0. Scan rendered manifests for Helm projects. Terraform plan JSON checks flag explicitly public RDS instances, disabled RDS/EBS encryption, and disabled S3 public-access blocking settings. Terraform source, CloudFormation, and custom Rego checks are pending.
+Credential checks cover private-key headers, GitHub token formats, and AWS access key IDs. Findings carry locations and rules. Kubernetes JSON and multi-document YAML checks cover Pods, selected workloads, and Lists. They flag shared host namespaces, hostPath volumes, privileged mode, explicit privilege escalation, and explicit UID 0. Scan rendered manifests for Helm projects. Terraform plan JSON checks flag explicitly public RDS instances, disabled RDS/EBS encryption, and disabled S3 public-access blocking settings. Use `iac` for Terraform HCL, Terraform JSON configuration and plans, and CloudFormation. Use `--rego-policy` with a trusted OPA v1 executable to apply a custom policy.
 
 The source walk skips descendant symlinks, `.git`, and `node_modules`. The `fs` target separately inventories installed npm manifests for discovered pnpm workspace members, including their configured virtual stores and workspace exclusions. Credential scanning skips files containing NUL bytes. Source files are limited to 1 MiB and lockfiles to 16 MiB. A malformed, unsupported, or oversized npm lockfile fails the scan. Scan stable local inputs and write reports outside scanned directories.
 
@@ -93,7 +120,7 @@ The supported VM filesystems also inventory installed npm packages under convent
 
 VM scans inventory extracted NuGet packages from `/.nuget/packages`, `/root/.nuget/packages`, and `/home/*/.nuget/packages`. A package needs the extraction marker and a matching `.nuspec`; the scan leaves cached package archives unopened. For additional locations, pass the path inside the disk, for example `sentra vm --nuget-cache /opt/ci/nuget-packages disk.img`. Repeat the flag to scan multiple caches. Sentra also discovers literal `globalPackagesFolder` paths in project and conventional user `NuGet.Config` files. Relative paths resolve from the config directory. For a NuGet setting such as `%CACHE_ROOT%/packages`, Sentra reads literal assignments from the guest’s `/etc/environment`. Use repeatable `--nuget-env CACHE_ROOT=/opt/ci` flags to override guest values. Sentra reads no variables from the scanner host environment. An unresolved path can also be supplied directly with `--nuget-cache`.
 
-VM scans also inventory Python packages from `pylock.toml` and named lockfiles such as `pylock.ci.toml`, plus `uv.lock`, `poetry.lock`, `Pipfile.lock`, and pinned entries in `requirements.txt` found within bounded application directory discovery. They also inventory crates.io and Packagist packages from `Cargo.lock` and `composer.lock`.
+VM scans also inventory Python packages from `pylock.toml` and named lockfiles such as `pylock.ci.toml`, plus `uv.lock`, `poetry.lock`, `Pipfile.lock`, and pinned entries in `requirements.txt` found within bounded application directory discovery. VM application discovery also covers `Cargo.lock`, `composer.lock`, installed Composer and Conda records, Go vendor manifests, RubyGems and Gradle lockfiles, Dart Pub, SwiftPM, Bun, Deno, Yarn Classic and Berry, pnpm, and the supported NuGet lock, restore, runtime, and installed cache formats.
 
 The mobile target inventories APK, AAB, and IPA ZIP layouts. Sentra reads Android package IDs and requested permissions from text XML and AAB protobuf manifests, and bundle IDs from XML or binary IPA property lists. Supply `--aapt2` with a trusted absolute executable path to decode APK binary manifests.
 
@@ -834,4 +861,4 @@ The [VS Code extension](sdk/vscode/README.md) runs an installed Sentra binary on
 
 See the [blueprint verification matrix](BLUEPRINT-VERIFICATION.md) for implemented areas and remaining release checks.
 
-Sentra provides offline scanning, supply-chain verification, runtime collection, project-scoped inventory, tenant governance, CI remediation and ticket publication, a self-hosted chart, source SDKs, and a self-hosted marketplace with operator-managed publisher enrollment and signed release distribution. The blueprint still includes full scanner and artifact parity, broader privileged eBPF deployment validation, additional compliance frameworks, remote provider interoperability testing, production Kubernetes rollout validation, hosted operations, marketplace rollout in a managed production environment, and IDE validation beyond the VS Code adapter.
+Sentra provides offline scanning, supply-chain verification, runtime collection, project-scoped inventory, tenant governance, CI remediation and ticket publication, a self-hosted chart, source SDKs, and a self-hosted marketplace with operator-managed publisher enrollment and signed release distribution. Live provider integrations, Kubernetes deployments, installed systemd services, and privileged eBPF depend on the target environment. The verification matrix records the scope of the available test evidence.
